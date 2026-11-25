@@ -155,16 +155,10 @@ Both have the wasm32 changes: optional host-only dependencies, no filesystem
 or `process::exit` in the emulated models, in-memory flash, and inspection
 hooks for the UI.
 
-Upstream caliptra-mcu-sw `main-2.1` cannot be built as a git dependency for
-the 2.1 hardware: `rom/build.rs` requires its `core/caliptra-sw` submodule to
-be at the 2.1 Core commit. 2.1 uses a fork branch with
-chipsalliance/caliptra-mcu-sw#2386, which limits that check to firmware builds,
-until it merges.
-
 | Release | Repo | Branch | Pinned at |
 | --- | --- | --- | --- |
 | 2.1 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw) | `main` | `757b7445`, the merge of chipsalliance/caliptra-sw#4401 |
-| 2.1 | [swenson/caliptra-mcu-sw](https://github.com/swenson/caliptra-mcu-sw/tree/main-2.1-rom-pin-check) | `main-2.1-rom-pin-check` | `41f669e6`, chipsalliance/caliptra-mcu-sw#2386 on upstream `main-2.1` (`b472645e`) |
+| 2.1 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `d5d5b5d7`, after the merge of chipsalliance/caliptra-mcu-sw#2386 |
 | 2.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.0) | `caliptra-2.0` | `4a9c80c4`, the merge of chipsalliance/caliptra-sw#4402 |
 | 2.0 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw) | `main` | `b16cfba6`, the merge of chipsalliance/caliptra-mcu-sw#2349 (caliptra-mcu-sw's 2.0 branch) |
 | 1.1, 1.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-1.x) | `caliptra-1.x` | `3f399d9f`, the merge of chipsalliance/caliptra-sw#4403 (default features emulate 1.1 hardware, `hw-1.0` emulates 1.0) |
