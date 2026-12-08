@@ -150,26 +150,26 @@ Limits the flows run into, which the page explains when they happen:
 
 ## Upstream sources
 
-Every release builds from upstream caliptra-sw and, for 2.x, caliptra-mcu-sw,
-except that 2.0 takes caliptra-sw from an open PR's branch (see below).
+Every release builds from upstream caliptra-sw and, for 2.x, caliptra-mcu-sw.
 Both have the wasm32 changes: optional host-only dependencies, no filesystem
 or `process::exit` in the emulated models, in-memory flash, and inspection
 hooks for the UI.
 
 | Release | Repo | Branch | Pinned at |
 | --- | --- | --- | --- |
-| 2.1 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw) | `main` | `47dbd85e`, after the merge of chipsalliance/caliptra-sw#4500 (emulator speedups) |
-| 2.1 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `e4df6c31`, after the merge of chipsalliance/caliptra-mcu-sw#2412 (emulator speedups) |
-| 2.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.0) | `caliptra-2.0` | `285d37cb`, the head of chipsalliance/caliptra-sw#4501 (emulator speedups, not merged) |
-| 2.0 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw) | `main` | `82eeb46c`, the head of chipsalliance/caliptra-mcu-sw#2411 (emulator speedups, not merged; caliptra-mcu-sw's 2.0 branch) |
+| 2.1 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw) | `main` | `e5a13854`, after the merge of chipsalliance/caliptra-sw#4500 (emulator speedups) |
+| 2.1 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `736b355c`, after the merge of chipsalliance/caliptra-mcu-sw#2412 (emulator speedups) |
+| 2.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.0) | `caliptra-2.0` | `4077dc25`, the merge of chipsalliance/caliptra-sw#4501 (emulator speedups) |
+| 2.0 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw) | `main` | `f6b9680a`, the merge of chipsalliance/caliptra-mcu-sw#2411 (emulator speedups; caliptra-mcu-sw's 2.0 branch) |
 | 1.1, 1.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-1.x) | `caliptra-1.x` | `3f399d9f`, the merge of chipsalliance/caliptra-sw#4403 (default features emulate 1.1 hardware, `hw-1.0` emulates 1.0) |
 
 Each release's MCU emulator uses the same caliptra-sw revision as its Caliptra
-emulator. caliptra-mcu-sw `main` depends on caliptra-sw `4a9c80c4` directly.
-The two PRs for 2.0 are not merged yet, so `versions/2.0/Cargo.toml` patches
-every caliptra-sw crate to the #4501 head commit on its PR branch in
-swenson/caliptra-sw (Cargo cannot patch a source with the same URL at another
-rev); the MCU firmware is built against `4a9c80c4`.
+emulator. caliptra-mcu-sw `main` depends on caliptra-sw `4a9c80c4` directly,
+by the same URL. Cargo cannot patch a source with another rev of the same URL,
+so `versions/2.0/Cargo.toml` patches every caliptra-sw crate to `4077dc25`
+through `https://www.github.com/chipsalliance/caliptra-sw`, the same upstream
+repository under a host name Cargo treats as a different source. The MCU
+firmware is built against `4a9c80c4`.
 
 `main-2.1` takes caliptra-sw from its `core/caliptra-sw` submodule, which
 defaults to the newer Core "latest". `versions/2.1/Cargo.toml` patches those
