@@ -88,5 +88,5 @@ caliptra-registers-latest = { git = "https://github.com/chipsalliance/caliptra-s
 caliptra-ureg = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "e5a138546237581b48bbf74f8b5aa60a62b820dd" }
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
