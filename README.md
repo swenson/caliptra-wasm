@@ -296,6 +296,24 @@ node tests/browser/calculators-test.mjs   # or --out DIR
 CI runs the test CA's tests and the three browser tests on every pull request
 and before each deploy.
 
+## Benchmarks
+
+Two benchmarks time a boot from the default images and print the emulation
+speed in MHz (million emulated cycles per second): the Caliptra core until
+its runtime takes mailbox commands, and Caliptra + MCU until the MCU runtime
+reaches its main loop. Each then times 10M more cycles, the speed the page
+runs at once booted.
+
+```sh
+# The WASM modules in www/, run in Node (V8), with no page around them.
+node tests/bench/boot-bench.mjs   # or --release 2.0, --mode mcu, --runs N
+
+# The same boots natively (2.x).
+(cd versions/2.1 && cargo test --release bench_ -- --ignored --nocapture --test-threads 1)
+```
+
+The page itself shows its speed next to the cycle count while it runs.
+
 ## TODO
 
 - [x] Caliptra 2.0 and 2.1.

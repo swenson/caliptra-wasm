@@ -965,6 +965,116 @@ mod tests {
     }
 }
 
+/// Emulation speed benchmarks: the native counterpart of
+/// tests/bench/boot-bench.mjs. Run with
+/// `cargo test --release bench_ -- --ignored --nocapture --test-threads 1`.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::Instant;
+
+    const CHUNK: u32 = 50_000;
+    const MAX_CYCLES: u64 = 400_000_000;
+    /// Cycles to time after boot, with the firmware waiting for commands.
+    const AFTER_CYCLES: u32 = 10_000_000;
+
+    /// Times `AFTER_CYCLES` more cycles with `step`, then prints the result.
+    fn finish(name: &str, create_s: f64, boot: Instant, cycles: u64, mut step: impl FnMut(u32)) {
+        let step_s = boot.elapsed().as_secs_f64();
+        let after = Instant::now();
+        for _ in 0..AFTER_CYCLES / CHUNK {
+            step(CHUNK);
+        }
+        eprintln!(
+            "{} {name:8} boot {:.2} s  (create {create_s:.2} s, step {step_s:.2} s: {:.2}M cycles at {:.2} MHz)  after boot {:.2} MHz",
+            crate::CALIPTRA_RELEASE,
+            create_s + step_s,
+            cycles as f64 / 1e6,
+            cycles as f64 / step_s / 1e6,
+            AFTER_CYCLES as f64 / after.elapsed().as_secs_f64() / 1e6,
+        );
+    }
+
+    /// Caliptra core with the subsystem boot flow, until the runtime takes
+    /// mailbox commands.
+    #[test]
+    #[ignore]
+    fn bench_caliptra_boot() {
+        let read = |name| std::fs::read(test_asset(name)).expect(name);
+        let fw = read("default-fw.bin");
+        let hashes: serde_json::Value =
+            serde_json::from_str(&fw_pk_hashes(&fw).expect("firmware manifest")).unwrap();
+        let start = Instant::now();
+        let mut emu = CaliptraEmulator::new(
+            &read("default-rom.bin"),
+            hashes["vendor_pk_hash"].as_str().unwrap(),
+            hashes["owner_pk_hash"].as_str().unwrap(),
+            Some(fw),
+            Some(read("default-soc-manifest.bin")),
+            "production",
+            true,
+            true,
+            Some(read("default-mcu-runtime.bin")),
+            false,
+            "",
+            false,
+        )
+        .expect("Failed to create Caliptra emulator");
+        assert_eq!(emu.boot_error(), None);
+        let create_s = start.elapsed().as_secs_f64();
+        let start = Instant::now();
+        let mut uart = String::new();
+        while !uart.contains("listening for mailbox commands") {
+            assert!(emu.total_steps() < MAX_CYCLES, "runtime not ready");
+            emu.step(CHUNK);
+            uart.push_str(&emu.get_uart_output());
+            emu.get_log();
+        }
+        let cycles = emu.total_steps();
+        finish("caliptra", create_s, start, cycles, |n| {
+            emu.step(n);
+            emu.get_uart_output();
+            emu.get_log();
+        });
+    }
+
+    /// Caliptra + MCU, until the MCU runtime reaches its main loop.
+    #[test]
+    #[ignore]
+    fn bench_mcu_boot() {
+        let read = |name| std::fs::read(test_asset(name)).expect(name);
+        let start = Instant::now();
+        let mut emu = McuEmulator::new(
+            &read("default-rom.bin"),
+            &read("default-fw.bin"),
+            &read("default-soc-manifest.bin"),
+            &read("default-mcu-rom.bin"),
+            &read("default-mcu-runtime.bin"),
+            false,
+            "",
+        )
+        .expect("Failed to create MCU emulator");
+        let create_s = start.elapsed().as_secs_f64();
+        let start = Instant::now();
+        let mut uart = String::new();
+        // Caliptra and the MCU share the UART, so the marker may be
+        // interleaved with other output; its last word is rarely split.
+        while !uart.contains("main loop.") {
+            assert!(emu.total_steps() < MAX_CYCLES, "MCU runtime not reached");
+            assert_eq!(emu.mcu_exit_status(), None);
+            emu.step(CHUNK);
+            uart.push_str(&emu.get_uart_output());
+            emu.get_log();
+        }
+        let cycles = emu.total_steps();
+        finish("mcu", create_s, start, cycles, |n| {
+            emu.step(n);
+            emu.get_uart_output();
+            emu.get_log();
+        });
+    }
+}
+
 #[cfg(test)]
 mod provisioning {
     use super::*;
