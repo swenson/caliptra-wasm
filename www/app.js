@@ -590,8 +590,11 @@ let customMcuRom = null;
 let startTime = 0;
 let mcuExitReported = false;
 
-// Steps per animation frame — balance between speed and UI responsiveness
-const STEPS_PER_FRAME = 50_000;
+// Each animation frame steps the emulator in batches until this much time
+// has passed, so the emulator runs as fast as the browser allows while the
+// page still redraws and takes input about 30 times a second.
+const FRAME_BUDGET_MS = 30;
+const STEPS_PER_BATCH = 10_000;
 
 // ROM / firmware release pickers (releases with a firmware.json, i.e. 1.x).
 const romReleaseSelect = document.getElementById("rom-release");
@@ -950,11 +953,16 @@ function runLoop() {
 
   const isMcu = emuModeSelect.value === "mcu";
 
-  if (isMcu) {
-    emulator.step(STEPS_PER_FRAME);
-  } else {
-    var stillRunning = emulator.step(STEPS_PER_FRAME);
-  }
+  // The core emulator's step returns false once the firmware has exited.
+  let stillRunning = true;
+  const deadline = performance.now() + FRAME_BUDGET_MS;
+  do {
+    if (isMcu) {
+      emulator.step(STEPS_PER_BATCH);
+    } else {
+      stillRunning = emulator.step(STEPS_PER_BATCH);
+    }
+  } while (stillRunning && performance.now() < deadline);
 
   // Collect output
   appendConsole(uartOutput, emulator.get_uart_output());
