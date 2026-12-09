@@ -4,8 +4,9 @@
 // v<release>/ (built by build-wasm.sh); versions.json lists the releases that
 // were built. The page loads one release at a time: the one in the
 // ?version=<release> URL parameter, else the one picked earlier in this
-// browser tab, else the default, which is the newest release built. The pick
-// is kept per tab (sessionStorage) so that a new visit starts at the newest.
+// browser tab, else the default, which is the newest release built that is
+// not a pre-release. The pick is kept per tab (sessionStorage) so that a new
+// visit starts at the default.
 import { initProvisioning } from "./provision.js";
 
 let init, CaliptraEmulator, McuEmulator, fwPkHashes, csrHmacKey;
@@ -93,7 +94,8 @@ const releaseSelect = document.getElementById("caliptra-version");
 for (const opt of releaseSelect.options) {
   const built = RELEASES.releases.includes(opt.value);
   opt.disabled = !built;
-  opt.textContent = built ? opt.value : `${opt.value} (coming soon)`;
+  const prerelease = (RELEASES.prereleases || []).includes(opt.value);
+  opt.textContent = !built ? `${opt.value} (coming soon)` : prerelease ? `${opt.value} (pre-release)` : opt.value;
   opt.selected = opt.value === RELEASE;
 }
 releaseSelect.addEventListener("change", () => {

@@ -1,0 +1,8 @@
+# Licensed under the Apache-2.0 license
+
+# caliptra-mcu-sw main-2.1 selects the MCU register snapshot and emulator
+# capabilities at build time from CALIPTRA_HW_REV. Its name for the 2.2
+# hardware is "latest"; its register crates use 2.1 when the variable is
+# unset.
+[env]
+CALIPTRA_HW_REV = "latest"

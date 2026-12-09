@@ -34,10 +34,11 @@ pub use emu_1x::CaliptraEmulator;
     feature = "caliptra-1-0",
     feature = "caliptra-1-1",
     feature = "caliptra-2-0",
-    feature = "caliptra-2-1"
+    feature = "caliptra-2-1",
+    feature = "caliptra-2-2"
 )))]
 compile_error!(
-    "enable one of the caliptra-1-0, caliptra-1-1, caliptra-2-0 or caliptra-2-1 features"
+    "enable one of the caliptra-1-0, caliptra-1-1, caliptra-2-0, caliptra-2-1 or caliptra-2-2 features"
 );
 
 /// The Caliptra release this module emulates (selected by the
@@ -52,6 +53,8 @@ pub const CALIPTRA_RELEASE: &str = "1.1";
 pub const CALIPTRA_RELEASE: &str = "2.0";
 #[cfg(feature = "caliptra-2-1")]
 pub const CALIPTRA_RELEASE: &str = "2.1";
+#[cfg(feature = "caliptra-2-2")]
+pub const CALIPTRA_RELEASE: &str = "2.2";
 
 /// The Caliptra release this module emulates, e.g. "2.1".
 #[wasm_bindgen]

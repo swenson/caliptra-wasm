@@ -32,7 +32,7 @@ static DEFAULT_MCU_FW: [u8; 256] = {
 /// The runtime firmware to build: 2.1 adds OCP LOCK, which 2.0 lacks.
 #[cfg(feature = "caliptra-2-0")]
 const APP_FW: &caliptra_builder::FwId = &firmware::APP_WITH_UART;
-#[cfg(feature = "caliptra-2-1")]
+#[cfg(not(feature = "caliptra-2-0"))]
 const APP_FW: &caliptra_builder::FwId = &firmware::APP_WITH_UART_OCP_LOCK;
 
 fn main() -> Result<()> {
@@ -214,8 +214,12 @@ fn build_assets(output_dir: &Path, mcu_runtime_path: Option<&Path>) -> Result<()
     Ok(())
 }
 
+/// Whether upstream has yet to release this Caliptra release. The page marks
+/// a pre-release in its menu and does not load one by default.
+const PRERELEASE: bool = cfg!(feature = "caliptra-2-2");
+
 /// Whether this release's firmware supports OCP LOCK (added in 2.1).
-const OCP_LOCK: bool = cfg!(feature = "caliptra-2-1");
+const OCP_LOCK: bool = cfg!(not(feature = "caliptra-2-0"));
 
 /// Write `build-info.json` describing which Caliptra release the default
 /// images come from, so the UI can display it. build-wasm.sh passes the
@@ -234,6 +238,7 @@ fn write_build_info(output_dir: &Path) -> Result<()> {
             "  \"caliptra_mcu_sw_rev\": \"{}\",\n",
             "  \"caliptra_sw_repo\": \"{}\",\n",
             "  \"caliptra_mcu_sw_repo\": \"{}\",\n",
+            "  \"prerelease\": {},\n",
             "  \"features\": {{ \"ocp_lock\": {} }}\n",
             "}}\n"
         ),
@@ -252,6 +257,7 @@ fn write_build_info(output_dir: &Path) -> Result<()> {
         rev("CALIPTRA_MCU_SW_REV"),
         rev("CALIPTRA_SW_REPO"),
         rev("CALIPTRA_MCU_SW_REPO"),
+        PRERELEASE,
         OCP_LOCK,
     );
     let path = output_dir.join("build-info.json");

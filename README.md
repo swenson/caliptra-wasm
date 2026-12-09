@@ -4,13 +4,14 @@ Run the [Caliptra](https://github.com/chipsalliance/caliptra-sw) root of trust
 emulator and the [Caliptra subsystem MCU](https://github.com/chipsalliance/caliptra-mcu-sw)
 emulator in the browser via WebAssembly.
 
-**Releases: Caliptra 2.1 (default), 2.0, and 1.1 and 1.0 hardware.** Pick one with the
+**Releases: Caliptra 2.2 (pre-release), 2.1 (default), 2.0, and 1.1 and 1.0 hardware.** Pick one with the
 Caliptra hardware version menu on the emulator page, or link to it with `?version=2.0`.
 The page header shows the release and the exact upstream commits the loaded
 build was made from.
 
 | Release | Caliptra ROM / FMC / RT | MCU firmware |
 | --- | --- | --- |
+| 2.2 (pre-release) | 2.2.0 / 2.2.0 / 2.2.0 development builds, from `caliptra-2.2-dev` (built) | caliptra-mcu-sw `main-2.1`, hardware "latest" |
 | 2.1 | 2.1.3 / 2.1.5 / 2.1.5 (built) | caliptra-mcu-sw `main-2.1` |
 | 2.0 | 2.0.5 / 2.0.4 / 2.0.4 (built) | caliptra-mcu-sw `main` |
 | 1.1 hardware | ROM 1.0.2, 1.1.1 or 1.2.0; runtime 1.0.2, 1.1.0, 1.2.5 or 1.3.1 (official releases, picked on the page) | none (core only) |
@@ -39,7 +40,11 @@ release's command list from caliptra-sw at that release's commit.
 
 Mailbox commands that only some releases support are marked in the command
 menu, e.g. "(2.1+)", and are disabled when running a release without them.
-OCP LOCK is 2.1-only, so its option is hidden for 2.0.
+OCP LOCK was added in 2.1, so its option is hidden for 2.0.
+
+Upstream has not released 2.2: its ROM is at release candidate 1 and its
+firmware is a development build. The menu marks it "(pre-release)", and the
+page opens the newest release that is not a pre-release.
 
 The site has four pages:
 
@@ -157,6 +162,8 @@ hooks for the UI.
 
 | Release | Repo | Branch | Pinned at |
 | --- | --- | --- | --- |
+| 2.2 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.2-dev) | `caliptra-2.2-dev` | `57548702`, six commits after the `rom-2.2.0rc1` tag (`9c4d5473`), with the same firmware sources |
+| 2.2 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `63a194c5`, built for the hardware it calls "latest" |
 | 2.1 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw) | `main` | `e5a13854`, after the merge of chipsalliance/caliptra-sw#4500 (emulator speedups) |
 | 2.1 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `736b355c`, after the merge of chipsalliance/caliptra-mcu-sw#2412 (emulator speedups) |
 | 2.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.0) | `caliptra-2.0` | `4077dc25`, the merge of chipsalliance/caliptra-sw#4501 (emulator speedups) |
@@ -180,6 +187,13 @@ with the submodule at the 2.1 baseline listed in `core/versions.toml`
 `CALIPTRA_HW_REV`, which defaults to "latest";
 `versions/2.1/.cargo/config.toml` and `build-wasm.sh` set it to `2.1`.
 
+caliptra-mcu-sw has no 2.2 branch: `main-2.1` supports the 2.2 hardware under
+the name "latest". 2.2 builds from it with `CALIPTRA_HW_REV=latest`
+(`versions/2.2/.cargo/config.toml` and `build-wasm.sh`) and the submodule at
+the "latest" Core in `core/versions.toml` (`9c4d5473`, the `rom-2.2.0rc1`
+tag). `versions/2.2/Cargo.toml` patches the MCU emulator's caliptra-sw crates
+to the caliptra-sw rev above, as 2.1 does.
+
 ## Layout
 
 The crate source is shared by all releases; each release builds from its own
@@ -188,7 +202,8 @@ directory with its own pins:
 - `src/`, `tools/src/`, `cfi-shim/`: the WASM crate, the host tools that
   generate the default images, and a no-asm stand-in for caliptra-cfi-lib.
   Release differences are `#[cfg(feature = ...)]` adapters: `caliptra-2-0`,
-  `caliptra-2-1`, and `caliptra-1x` for the code both 1.x builds share.
+  `caliptra-2-1`, `caliptra-2-2`, and `caliptra-1x` for the code both 1.x
+  builds share.
 - `versions/<release>/Cargo.toml` and `versions/<release>/tools/Cargo.toml`:
   that release's dependency revisions, selecting its feature, plus its
   `rust-toolchain.toml` files. 2.0's tools use Rust 1.96, as caliptra-sw 2.0
@@ -264,6 +279,7 @@ before sending changes. After `./build-wasm.sh`:
 # running 40M cycles past the boot milestones. Also runs each release's
 # provisioning flows against the test CA: the IDevID CSR at boot, the
 # certificate, the mailbox commands and the certificate chain.
+(cd versions/2.2 && cargo test --release)
 (cd versions/2.1 && cargo test --release)
 (cd versions/2.0 && cargo test --release)
 (cd versions/1.1 && cargo test --release)
@@ -319,7 +335,9 @@ The page itself shows its speed next to the cycle count while it runs.
 - [x] Caliptra 2.0 and 2.1.
 - [x] Caliptra 1.1 and 1.0 hardware, with the 1.0–1.2 ROM and 1.0–1.3 runtime
   releases.
-- [ ] **Caliptra 2.2**, once it is released.
+- [x] Caliptra 2.2 as a pre-release.
+- [ ] Caliptra 2.2 from its released ROM and firmware, once upstream
+  releases them.
 - [x] **Provisioning flows**: the Test CA page and the Provisioning section (see
   [Provisioning](#provisioning)).
 - [ ] **IDevID CSR at boot in Caliptra + MCU mode**: needs the

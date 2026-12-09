@@ -34,7 +34,7 @@ macro_rules! write_ss_dbg_service_reg_req {
     ($soc_ifc:expr, $f:expr) => {{
         #[cfg(feature = "caliptra-2-0")]
         $soc_ifc.ss_dbg_manuf_service_reg_req().write($f);
-        #[cfg(feature = "caliptra-2-1")]
+        #[cfg(not(feature = "caliptra-2-0"))]
         $soc_ifc.ss_dbg_service_reg_req().write($f);
     }};
 }
@@ -229,7 +229,7 @@ impl CaliptraEmulator {
             log_writer: Box::new(log_buffer.clone()),
             security_state,
             subsystem_mode,
-            #[cfg(feature = "caliptra-2-1")]
+            #[cfg(not(feature = "caliptra-2-0"))]
             ocp_lock_en: ocp_lock,
             cptra_obf_key: DEFAULT_CPTRA_OBF_KEY,
             csr_hmac_key: DEFAULT_CSR_HMAC_KEY,
@@ -267,6 +267,10 @@ impl CaliptraEmulator {
                     return Ok(());
                 };
                 wait_ready_for_fw(&mut model)?;
+                // The 2.2 runtime waits for the SoC to end the measurement
+                // stash before it takes commands.
+                #[cfg(feature = "caliptra-2-2")]
+                model.assert_end_of_stash();
                 if subsystem_mode {
                     model.upload_firmware_rri(fw, soc_manifest.as_deref(), mcu_fw.as_deref())
                 } else {
@@ -499,7 +503,7 @@ impl McuEmulator {
 
         // Build OTP memory ourselves so it is the single source of truth.
         // OTP partitions run from 0 to the end of the LIFE_CYCLE partition
-        // (0xe88 in 2.1, 0xcd8 in 2.0).
+        // (0xe98 in 2.2, 0xe88 in 2.1, 0xcd8 in 2.0).
         let otp_size = mcu_registers_generated::fuses::LIFE_CYCLE_BYTE_OFFSET
             + mcu_registers_generated::fuses::LIFE_CYCLE_BYTE_SIZE;
         let mut otp = vec![0u8; otp_size];
@@ -537,7 +541,7 @@ impl McuEmulator {
             etrng_responses,
             random_sram_puf: false,
             check_booted_to_runtime: false,
-            #[cfg(feature = "caliptra-2-1")]
+            #[cfg(not(feature = "caliptra-2-0"))]
             ocp_lock_en: true,
             // Record the MCU's exit request (e.g. on a ROM fatal error) and
             // halt the MCU instead of terminating the host process.
@@ -1116,7 +1120,11 @@ mod provisioning {
             .read()
             .ready_for_runtime()
         {
-            assert!(emu.total_steps() < 200_000_000, "runtime not ready");
+            assert!(
+                emu.total_steps() < 200_000_000,
+                "runtime not ready; UART:\n{}",
+                emu.peek_uart_output()
+            );
             emu.step(1_000_000);
             let errs = emu.get_error_registers();
             assert!(

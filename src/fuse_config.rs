@@ -246,8 +246,9 @@ impl FuseConfig {
             }
         }
 
-        // SVN partition (0x3b8): fmc_key_manifest_svn (4) + runtime_svn (16) +
-        // soc_manifest_svn (16) + soc_manifest_max_svn (4)
+        // SVN partition (0x3b8): fmc_key_manifest_svn (4; in 2.2,
+        // mcu_runtime_svn (16)) + runtime_svn (16) + soc_manifest_svn (16) +
+        // soc_manifest_max_svn (4)
         //
         // NOTE: byte 36 (soc_manifest_max_svn) and bytes 20..36 (soc_manifest_svn)
         // are overwritten by the MCU model's Otp::new from `soc_manifest_max_svn`
@@ -366,12 +367,20 @@ mod tests {
     #[cfg(feature = "caliptra-2-0")]
     const SVN_PARTITION: usize = 0x390;
     // (1.x has no OTP; these are only used by the 2.x tests.)
-    #[cfg(feature = "caliptra-2-1")]
+    #[cfg(any(feature = "caliptra-2-1", feature = "caliptra-2-2"))]
     const SVN_PARTITION: usize = 0x3b8;
     #[cfg(feature = "caliptra-2-0")]
     const VENDOR_REVOCATIONS_PARTITION: usize = 0x798;
     #[cfg(feature = "caliptra-2-1")]
     const VENDOR_REVOCATIONS_PARTITION: usize = 0x7c0;
+    #[cfg(feature = "caliptra-2-2")]
+    const VENDOR_REVOCATIONS_PARTITION: usize = 0x7d0;
+    // Offset of runtime_svn in the SVN partition: after fmc_key_manifest_svn
+    // (4 bytes), which 2.2 replaces with mcu_runtime_svn (16 bytes).
+    #[cfg(any(feature = "caliptra-2-0", feature = "caliptra-2-1"))]
+    const RUNTIME_SVN: usize = 4;
+    #[cfg(feature = "caliptra-2-2")]
+    const RUNTIME_SVN: usize = 16;
 
     #[test]
     #[cfg(not(feature = "caliptra-1x"))]
@@ -380,8 +389,8 @@ mod tests {
             FuseConfig::from_json(r#"{"soc_manifest_max_svn":64,"fw_svn":[1,0,0,0]}"#).unwrap();
         let mut otp = vec![0u8; 4096];
         cfg.apply_to_otp(&mut otp).unwrap();
-        assert_eq!(otp[SVN_PARTITION + 36], 64); // soc_manifest_max_svn
-        assert_eq!(otp[SVN_PARTITION + 4], 1); // fw_svn[0]
+        assert_eq!(otp[SVN_PARTITION + RUNTIME_SVN + 32], 64); // soc_manifest_max_svn
+        assert_eq!(otp[SVN_PARTITION + RUNTIME_SVN], 1); // fw_svn[0]
     }
 
     #[test]

@@ -148,25 +148,30 @@ async function testCaPage(bidi, context, baseUrl, outDir, pageErrors) {
 
 // ------------------------------------------------------------ emulator page
 
-// A visit without ?version= opens the newest release, whatever was picked
-// on an earlier visit (which older builds of the page remembered in
-// localStorage).
+// A visit without ?version= opens the default release (the newest that is
+// not a pre-release), whatever was picked on an earlier visit (which older
+// builds of the page remembered in localStorage).
 async function testDefaultRelease(bidi, context, baseUrl) {
   console.log("\n=== Default release ===");
-  const { releases } = JSON.parse(readFileSync(join(WWW, "versions.json"), "utf8"));
-  const newest = [...releases].sort((a, b) => {
+  const { releases, prereleases = [] } = JSON.parse(readFileSync(join(WWW, "versions.json"), "utf8"));
+  const sorted = [...releases].sort((a, b) => {
     const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
     return pb[0] - pa[0] || pb[1] - pa[1];
-  })[0];
-  const oldest = releases.find((r) => r !== newest);
+  });
+  const expected = sorted.find((r) => !prereleases.includes(r)) ?? sorted[0];
+  const other = releases.find((r) => r !== expected);
   await bidi.send("browsingContext.navigate", { context, url: `${baseUrl}ca.html`, wait: "complete" });
-  await bidi.eval(context, `(localStorage.setItem("caliptra-wasm.release", ${JSON.stringify(oldest ?? newest)}), sessionStorage.clear(), true)`);
+  await bidi.eval(context, `(localStorage.setItem("caliptra-wasm.release", ${JSON.stringify(other ?? expected)}), sessionStorage.clear(), true)`);
   await bidi.send("browsingContext.navigate", { context, url: baseUrl, wait: "complete" });
   const shown = await waitFor(bidi, context, `({
     status: ${text("status")},
     release: document.getElementById("caliptra-version").value,
+    labels: [...document.getElementById("caliptra-version").options].map((o) => o.textContent),
   })`, (st) => st.status === "Ready", "the page to be ready");
-  if (shown.release !== newest) throw new Error(`default release: the page opened ${shown.release}, expected ${newest}`);
+  if (shown.release !== expected) throw new Error(`default release: the page opened ${shown.release}, expected ${expected}`);
+  for (const r of prereleases) {
+    if (!shown.labels.includes(`${r} (pre-release)`)) throw new Error(`the menu does not mark ${r} as a pre-release: ${shown.labels.join(", ")}`);
+  }
   console.log(`PASS the page opens Caliptra ${shown.release} by default`);
 }
 

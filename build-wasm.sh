@@ -27,7 +27,8 @@
 #                       e.g. MCU_SW_DIR_2_1=~/src/caliptra-mcu-sw. It must be
 #                       at the pinned rev unless ALLOW_MCU_SW_MISMATCH=1,
 #                       with core/caliptra-sw (where present) at the
-#                       release's Core: `cargo xtask switch-version <rel>`.
+#                       release's Core: `cargo xtask switch-version <rel>`
+#                       (`latest` for 2.2).
 #                       MCU_SW_DIR is accepted when building one release.
 #   MCU_SW_CACHE_DIR    Parent directory for the build cache's checkouts
 #                       (default: ~/.cache/caliptra-wasm). Must be outside
@@ -144,16 +145,27 @@ mcu_checkout() {
     echo "$dir"
 }
 
+# Print caliptra-mcu-sw's name for a release's hardware: the value it takes in
+# CALIPTRA_HW_REV, its key in core/versions.toml and its directory in
+# core/locks/. It calls the 2.2 hardware "latest".
+mcu_hw_rev() {
+    case "$1" in
+        2.2) echo latest ;;
+        *) echo "$1" ;;
+    esac
+}
+
 # caliptra-mcu-sw releases that list Core versions in core/versions.toml take
 # caliptra-sw from the core/caliptra-sw submodule. Check it out at this
 # release's Core commit and install the matching lockfiles, as
-# `cargo xtask switch-version <rel>` does.
+# `cargo xtask switch-version <rev>` does.
 mcu_select_core() {
-    local rel="$1" dir="$2" core_rev core
+    local rel="$1" dir="$2" rev core_rev core
     [ -f "$dir/core/versions.toml" ] || return 0
-    core_rev="$(sed -n "s/^\"$rel\" = \"\\([0-9a-f]\\{40\\}\\)\"/\\1/p" "$dir/core/versions.toml")"
+    rev="$(mcu_hw_rev "$rel")"
+    core_rev="$(sed -n -E "s/^\"?$rev\"? = \"([0-9a-f]{40})\"/\\1/p" "$dir/core/versions.toml")"
     if [ -z "$core_rev" ]; then
-        echo "ERROR: $dir/core/versions.toml has no Core version for $rel" >&2
+        echo "ERROR: $dir/core/versions.toml has no Core version for $rev" >&2
         return 1
     fi
     core="$dir/core/caliptra-sw"
@@ -162,8 +174,8 @@ mcu_select_core() {
         git -C "$core" fetch --quiet --filter=blob:none origin "$core_rev" >&2
     fi
     git -C "$core" checkout --quiet --force --detach "$core_rev" >&2
-    cp "$dir/core/locks/$rel/workspace.lock" "$dir/Cargo.lock"
-    cp "$dir/core/locks/$rel/util-host.lock" "$dir/caliptra-util-host/Cargo.lock"
+    cp "$dir/core/locks/$rev/workspace.lock" "$dir/Cargo.lock"
+    cp "$dir/core/locks/$rev/util-host.lock" "$dir/caliptra-util-host/Cargo.lock"
 }
 
 build_release() {
@@ -253,17 +265,21 @@ PYEOF
 
     # Releases with core/versions.toml select their MCU hardware at build time
     # from CALIPTRA_HW_REV; versions/<rel>/.cargo/config.toml sets the same
-    # value for the emulator.
-    local hw_rev=()
+    # value for the emulator. caliptra-mcu-sw prefixes the binaries it builds
+    # for "latest" with the revision name.
+    local hw_rev=() bin_prefix=""
     if [ -f "$mcu_dir/core/versions.toml" ]; then
-        hw_rev=(CALIPTRA_HW_REV="$rel")
+        hw_rev=(CALIPTRA_HW_REV="$(mcu_hw_rev "$rel")")
+        if [ "$(mcu_hw_rev "$rel")" = latest ]; then
+            bin_prefix="latest-"
+        fi
     fi
 
     echo "Building MCU ROM..."
     (cd "$mcu_dir" && env "${hw_rev[@]}" cargo xtask rom-build 2>&1 | tail -3)
-    mcu_rom="$(newest_existing "$mcu_target/release/caliptra-mcu-rom-emulator.bin" "$mcu_target/release/mcu-rom-emulator.bin")"
+    mcu_rom="$(newest_existing "$mcu_target/release/${bin_prefix}caliptra-mcu-rom-emulator.bin" "$mcu_target/release/${bin_prefix}mcu-rom-emulator.bin")"
     if [ -z "$mcu_rom" ]; then
-        echo "ERROR: MCU ROM not found under $mcu_target/release" >&2
+        echo "ERROR: MCU ROM (${bin_prefix}caliptra-mcu-rom-emulator.bin) not found under $mcu_target/release" >&2
         return 1
     fi
     cp "$mcu_rom" "$out/default-mcu-rom.bin"
@@ -291,9 +307,9 @@ PYEOF
     (cd "$mcu_dir" && env "${hw_rev[@]}" cargo xtask runtime-build 2>&1 | tail -3)
     # The asset tool hashes this exact file into the SoC manifest, so the
     # served runtime must be the one found here.
-    mcu_runtime="$(newest_existing "$mcu_target/devel/runtime-emulator.bin" "$mcu_target/release/runtime-emulator.bin")"
+    mcu_runtime="$(newest_existing "$mcu_target/devel/${bin_prefix}runtime-emulator.bin" "$mcu_target/release/${bin_prefix}runtime-emulator.bin")"
     if [ -z "$mcu_runtime" ]; then
-        echo "ERROR: MCU runtime not found under $mcu_target (devel/ or release/runtime-emulator.bin)" >&2
+        echo "ERROR: MCU runtime not found under $mcu_target (devel/ or release/${bin_prefix}runtime-emulator.bin)" >&2
         return 1
     fi
     cp "$mcu_runtime" "$out/default-mcu-runtime.bin"
@@ -319,17 +335,22 @@ echo "=== Test CA ==="
 mkdir -p www/ca
 cp ca/pkg/caliptra_test_ca_bg.wasm ca/pkg/caliptra_test_ca.js www/ca/
 
-# List every release present in www/ (newest first; the newest is the default).
+# List every release present in www/, newest first. The default is the newest
+# one that is not a pre-release.
 python3 - <<'EOF'
 import json, os
 releases = sorted(
     (d[1:] for d in os.listdir("www")
      if d.startswith("v") and os.path.exists(os.path.join("www", d, "build-info.json"))),
     key=lambda v: [int(x) for x in v.split(".")], reverse=True)
+prereleases = [
+    r for r in releases
+    if json.load(open(os.path.join("www", "v" + r, "build-info.json"))).get("prerelease")]
+default = next((r for r in releases if r not in prereleases), releases[0])
 with open("www/versions.json", "w") as f:
-    json.dump({"default": releases[0], "releases": releases}, f, indent=1)
+    json.dump({"default": default, "releases": releases, "prereleases": prereleases}, f, indent=1)
     f.write("\n")
-print(f"Wrote www/versions.json: {', '.join(releases)} (default {releases[0]})")
+print(f"Wrote www/versions.json: {', '.join(releases)} (default {default})")
 EOF
 
 echo ""
