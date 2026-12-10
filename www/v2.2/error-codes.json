@@ -1109,6 +1109,21 @@
   "name": "DRIVER_MLKEM_KEYGEN_PAIRWISE_CONSISTENCY_FAILURE",
   "source": "CaliptraError"
  },
+ "0x00059008": {
+  "desc": "Driver Error: ML-KEM write shared key KV read",
+  "name": "DRIVER_MLKEM_WRITE_SHARED_KEY_KV_READ",
+  "source": "CaliptraError"
+ },
+ "0x00059009": {
+  "desc": "Driver Error: ML-KEM write shared key KV write",
+  "name": "DRIVER_MLKEM_WRITE_SHARED_KEY_KV_WRITE",
+  "source": "CaliptraError"
+ },
+ "0x0005900a": {
+  "desc": "Driver Error: ML-KEM write shared key KV unknown",
+  "name": "DRIVER_MLKEM_WRITE_SHARED_KEY_KV_UNKNOWN",
+  "source": "CaliptraError"
+ },
  "0x00060000": {
   "desc": "ROM CFI panic",
   "name": "ROM_CFI_PANIC",

@@ -29,13 +29,13 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("caliptra-
 
 [dependencies]
 anyhow = "1.0"
-caliptra-auth-man-gen = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13", default-features = false }
-caliptra-auth-man-types = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13", default-features = false, features = ["std"] }
-caliptra-builder = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13", default-features = false, features = ["rustcrypto"] }
-caliptra-image-crypto = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13", default-features = false, features = ["rustcrypto"] }
-caliptra-image-fake-keys = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13" }
-caliptra-image-gen = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13" }
-caliptra-image-types = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "4077dc258fdb6f4f22e714146cac9b3087ffba13", default-features = false, package = "caliptra-image-types", features = ["std"] }
+caliptra-auth-man-gen = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019", default-features = false }
+caliptra-auth-man-types = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019", default-features = false, features = ["std"] }
+caliptra-builder = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019", default-features = false, features = ["rustcrypto"] }
+caliptra-image-crypto = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019", default-features = false, features = ["rustcrypto"] }
+caliptra-image-fake-keys = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019" }
+caliptra-image-gen = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019" }
+caliptra-image-types = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "bbe9fb27e8a4a270c8fe7cf87479f5c9ad798019", default-features = false, package = "caliptra-image-types", features = ["std"] }
 sha2 = "0.10"
 zerocopy = { version = "0.8", features = ["derive"] }
 

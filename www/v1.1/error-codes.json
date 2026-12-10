@@ -614,6 +614,31 @@
   "name": "IMAGE_VERIFIER_ERR_DIGEST_OUT_OF_BOUNDS",
   "source": "CaliptraError"
  },
+ "0x000b0064": {
+  "desc": "Image Verifier Error: FMC offset invalid (gap between manifest and FMC)",
+  "name": "IMAGE_VERIFIER_ERR_FMC_OFFSET_INVALID",
+  "source": "CaliptraError"
+ },
+ "0x000b0065": {
+  "desc": "Image Verifier Error: Update reset FMC load address or size mismatch",
+  "name": "IMAGE_VERIFIER_ERR_UPDATE_RESET_FMC_LOAD_ADDR_MISMATCH",
+  "source": "CaliptraError"
+ },
+ "0x000b0066": {
+  "desc": "Image Verifier Error: Runtime offset invalid (gap between FMC and Runtime)",
+  "name": "IMAGE_VERIFIER_ERR_RUNTIME_OFFSET_INVALID",
+  "source": "CaliptraError"
+ },
+ "0x000b0067": {
+  "desc": "Image Verifier Error: FMC entry point must equal load address",
+  "name": "IMAGE_VERIFIER_ERR_FMC_ENTRY_POINT_NOT_AT_LOAD_ADDR",
+  "source": "CaliptraError"
+ },
+ "0x000b0068": {
+  "desc": "Image Verifier Error: Runtime entry point must equal load address",
+  "name": "IMAGE_VERIFIER_ERR_RUNTIME_ENTRY_POINT_NOT_AT_LOAD_ADDR",
+  "source": "CaliptraError"
+ },
  "0x000c0001": {
   "desc": "Driver Error: LMS Invalid LMS Algorithm Type",
   "name": "DRIVER_LMS_INVALID_LMS_ALGO_TYPE",
@@ -1309,6 +1334,11 @@
   "name": "RUNTIME_ATTESTED_CSR_COSE_SIGN1_ENCODING_ERROR",
   "source": "CaliptraError"
  },
+ "0x000e0077": {
+  "desc": "Runtime Error: PCR Priv Key KV HDL Handoff Failed",
+  "name": "RUNTIME_PCR_PRIV_KEY_KV_HDL_HANDOFF_FAILED",
+  "source": "CaliptraError"
+ },
  "0x000f0001": {
   "desc": "FMC Error: Global NMI",
   "name": "FMC_GLOBAL_NMI",
@@ -1417,6 +1447,16 @@
  "0x000f0016": {
   "desc": "FMC Error: Invalid FW persistent data version",
   "name": "FMC_INVALID_FW_PERSISTENT_DATA_VERSION",
+  "source": "CaliptraError"
+ },
+ "0x000f0017": {
+  "desc": "FMC Error: Regenerated FMC Alias key does not match FMC Alias public key",
+  "name": "FMC_REGENERATED_FMC_KEY_MISMATCH",
+  "source": "CaliptraError"
+ },
+ "0x000f0018": {
+  "desc": "FMC Error: RT Alias key written over FMC Alias key slot does not match",
+  "name": "FMC_RT_ALIAS_KEY_REPLACE_MISMATCH",
   "source": "CaliptraError"
  },
  "0x00100001": {
