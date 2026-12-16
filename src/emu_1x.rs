@@ -183,6 +183,14 @@ impl CaliptraEmulator {
         let mut model = ModelEmulated::new_unbooted(init_params)
             .map_err(|e| JsValue::from_str(&format!("Failed to create emulator: {e}")))?;
 
+        // The ROM starts its watchdog if debug is locked. Without firmware,
+        // Caliptra stays in the ROM for as long as the user likes.
+        const NO_TIMEOUT_CYCLES: u64 = 1 << 48;
+        let wdt_timeout_cycles = match fw_image {
+            Some(_) => BootParams::default().wdt_timeout_cycles,
+            None => NO_TIMEOUT_CYCLES,
+        };
+
         let mut idevid_csr = None;
         let boot_result: Result<(), String> = if gen_idevid_csr {
             // HwModel::boot would clear the manufacturing flag without
@@ -194,6 +202,7 @@ impl CaliptraEmulator {
                     .boot(BootParams {
                         fuses,
                         initial_dbg_manuf_service_reg: MFG_FLAG_GENERATE_IDEVID_CSR,
+                        wdt_timeout_cycles,
                         ..Default::default()
                     })
                     .map_err(|e| e.to_string())?;
@@ -209,6 +218,7 @@ impl CaliptraEmulator {
                 .boot(BootParams {
                     fuses,
                     fw_image: fw_image.as_deref(),
+                    wdt_timeout_cycles,
                     ..Default::default()
                 })
                 .map_err(|e| e.to_string())

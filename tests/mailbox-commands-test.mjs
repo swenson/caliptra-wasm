@@ -260,6 +260,15 @@ async function checkRomCommands(release, sweep) {
   console.log(`  the ROM takes the ${taken.length} commands listed for it`);
 }
 
+// Wait in the ROM for longer than a boot takes, then load the firmware. The ROM
+// starts its watchdog if debug is locked (the debug intent strap).
+async function checkLateLoad(release) {
+  const e = await Emulator.bootRom(release, { debugIntent: true });
+  e.emu.step(60_000_000);
+  e.loadFirmware();
+  expect(!e.fatalError(), "the firmware boots after a long wait in the ROM");
+}
+
 async function checkRomFlows2x(release) {
   // Manufacturing debug unlock, with the right token and a wrong one.
   const unlock = { lifecycle: "manufacturing", debugIntent: true };
@@ -371,6 +380,7 @@ if (!layoutsOnly) {
     await (release.startsWith("1.") ? check1x : check2x)(release);
     console.log(`${release}: sending commands to the ROM`);
     await checkRomCommands(release, romSweep);
+    await checkLateLoad(release);
     if (!release.startsWith("1.")) await checkRomFlows2x(release);
   }
 }
