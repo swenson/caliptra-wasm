@@ -101,6 +101,8 @@ pub struct CaliptraEmulator {
     total_steps: u64,
     boot_error: Option<String>,
     idevid_csr: Option<Vec<u8>>,
+    /// Whether firmware was handed to the ROM, at boot or by `load_firmware`.
+    fw_uploaded: bool,
 }
 
 #[wasm_bindgen]
@@ -220,7 +222,30 @@ impl CaliptraEmulator {
                 .err()
                 .map(|e| format!("[WASM] Boot error: {e}\n")),
             idevid_csr,
+            fw_uploaded: fw_image.is_some(),
         })
+    }
+
+    /// Load the firmware into an emulator created without `fw_image`, which
+    /// stays in the ROM and takes the ROM's mailbox commands until then. Steps
+    /// until the ROM is ready for the firmware, then until it has taken the
+    /// bundle. The runtime is up once `ready_for_runtime` returns true.
+    ///
+    /// `soc_manifest` and `mcu_fw` are ignored (there is no subsystem in 1.x).
+    ///
+    /// Fails without side effects if firmware was already handed to the ROM.
+    /// If the ROM does not become ready (it may be waiting for a debug unlock
+    /// command), the firmware is not handed over and the call can be repeated.
+    /// A bundle the ROM rejects is a fatal error: create a new emulator.
+    pub fn load_firmware(
+        &mut self,
+        fw: &[u8],
+        soc_manifest: Option<Vec<u8>>,
+        mcu_fw: Option<Vec<u8>>,
+    ) -> Result<(), JsValue> {
+        let _ = (soc_manifest, mcu_fw);
+        self.try_load_firmware(fw)
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     /// What the ROM sent the SoC when the emulator was created with
@@ -369,6 +394,17 @@ impl CaliptraEmulator {
     }
 }
 
+impl CaliptraEmulator {
+    fn try_load_firmware(&mut self, fw: &[u8]) -> Result<(), String> {
+        if self.fw_uploaded {
+            return Err("the firmware has already been loaded".into());
+        }
+        wait_ready_for_fw(&mut self.model)?;
+        self.fw_uploaded = true;
+        self.model.upload_firmware(fw).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +477,36 @@ mod tests {
             "runtime not ready after {} steps",
             emu.total_steps()
         ))
+    }
+
+    /// An emulator created without firmware stays in the ROM until
+    /// `load_firmware`, which works once.
+    #[test]
+    fn test_load_firmware_after_boot() {
+        let rom = std::fs::read(test_asset("default-rom.bin")).unwrap();
+        let fw = std::fs::read(test_asset("default-fw.bin")).unwrap();
+        let hashes = fw_pk_hashes(&fw).unwrap();
+        let mut emu = CaliptraEmulator::new(
+            &rom,
+            hashes.split('"').nth(3).unwrap(),
+            hashes.split('"').nth(7).unwrap(),
+            None,
+            None,
+            "production",
+            false,
+            false,
+            None,
+            false,
+            "",
+            false,
+        )
+        .unwrap();
+        emu.step(30_000_000);
+        assert!(!emu.ready_for_runtime());
+        emu.try_load_firmware(&fw).unwrap();
+        assert!(emu.try_load_firmware(&fw).is_err());
+        emu.step(40_000_000);
+        assert!(emu.ready_for_runtime());
     }
 
     /// Boots every ROM release with every firmware release from

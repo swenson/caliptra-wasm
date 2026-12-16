@@ -285,6 +285,48 @@ async function checkErrorDecoder(bidi, context, name, release) {
   throw new Error(`${name}: error decoder shows:\n${text}\nexpected:\n${want.join("")}`);
 }
 
+// Boot without firmware, use the ROM's mailbox commands, then press Load
+// firmware and expect the runtime to answer. On 2.x, start with a
+// manufacturing debug unlock.
+async function checkRomStage(bidi, context, name, release) {
+  const subsystem = !release.startsWith("1.");
+  const send = (cmd, opts) => sendFromPanel(bidi, context, name, cmd, opts);
+  const loadButton = () => bidi.eval(context, `(() => {
+    const b = document.getElementById("btn-load-fw");
+    return b.hidden ? "hidden" : b.disabled ? "disabled" : "enabled";
+  })()`);
+  const expectButton = async (want, when) => {
+    const got = await loadButton();
+    if (got !== want) throw new Error(`${name}: Load firmware is ${got} ${when}, expected ${want}`);
+  };
+  await bidi.eval(context, `(() => {
+    document.getElementById("btn-reset").click();
+    document.getElementById("${subsystem ? "manuf-unlock" : "stop-in-rom"}").click();
+    document.getElementById("btn-run").click();
+    return true;
+  })()`);
+  if (subsystem) {
+    await expectButton("disabled", "before the debug unlock");
+    await send("VERSION", { done: /Error: the ROM is waiting for MANUF_DEBUG_UNLOCK_REQ_TOKEN/ });
+    await send("MANUF_DEBUG_UNLOCK_REQ_TOKEN", { done: /Debug unlock succeeded/ });
+  }
+  await expectButton("enabled", "in the ROM");
+  await send("VERSION", { done: /--- Decoded ---/ });
+  if (subsystem) await send("CM_SHA", { done: /Response \(\d+ bytes\)/ });
+  await send("FW_INFO", { done: /Error: the ROM does not take this command/ });
+  await bidi.eval(context, `(document.getElementById("btn-load-fw").click(), true)`);
+  for (let i = 0; ; i++) {
+    await sleep(500);
+    if ((await loadButton()) === "hidden") break;
+    if (i === 120) throw new Error(`${name}: Load firmware did not finish`);
+  }
+  await send("FW_INFO", { done: /Response \(\d+ bytes\)/ });
+  if (subsystem) await send("CM_SHA", { done: /Error: Mailbox error[^]*Only the ROM takes this command/ });
+  const decoder = await bidi.eval(context, `document.getElementById("error-decoder").textContent`);
+  if (/fw_error_fatal/.test(decoder)) throw new Error(`${name}: fatal error after Load firmware:\n${decoder}`);
+  console.log("  Load firmware ok");
+}
+
 async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, outDir, pageErrors) {
   const { release, mode, picks } = run;
   const spec = MODES[mode];
@@ -402,6 +444,7 @@ async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, out
       if (mode === "caliptra" && !picks) await checkPqDevId(bidi, context, name);
       await save();
       if (mode === "mcu") await checkErrorDecoder(bidi, context, name, release);
+      if (mode === "caliptra") await checkRomStage(bidi, context, name, release);
       console.log(`PASS ${name}: booted in ${bootedAt.toFixed(0)}s, stayed up ${settleSecs}s — ${st.stats}`);
       if (st.decoder) console.log(`(non-fatal) error decoder:\n${st.decoder}`);
       // Stop the run loop before moving on.

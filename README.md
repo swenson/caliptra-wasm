@@ -51,6 +51,18 @@ through **Raw hex**. On 1.x, `ECDSA384_VERIFY`, `LMS_VERIFY` and
 their forms take the message and the page hashes it there before sending the
 command.
 
+**Stop before loading firmware**, under Boot options, keeps Caliptra in the
+ROM, where it takes the ROM's own mailbox commands. **Load firmware** then
+carries the boot on. The menu marks the commands that only the ROM takes. This
+is also where two flows start:
+
+- **Manufacturing debug unlock** (2.x): tick **Request manufacturing debug
+  unlock**, press Run and send `MANUF_DEBUG_UNLOCK_REQ_TOKEN`. The form's
+  default token matches the emulator's fuse.
+- **OCP LOCK** (2.1 and later): send `OCP_LOCK_REPORT_HEK_METADATA` in the ROM,
+  load the firmware, then send `OCP_LOCK_INITIALIZE_MEK_SECRET`. The MEK
+  commands work after that.
+
 Upstream has not released 2.2: its ROM is at release candidate 1 and its
 firmware is a development build. The menu marks it "(pre-release)", and the
 page opens the newest release that is not a pre-release.
@@ -294,14 +306,16 @@ before sending changes. After `./build-wasm.sh`:
 
 # The emulator page's mailbox commands: the menu has every command each
 # release's firmware defines, each form matches the firmware's request struct,
-# and a few commands work on the default firmware. Runs in Node. After moving a
-# pin, a failure here lists the forms to add or change.
+# and a few commands work on the default firmware and in the ROM. Runs in Node.
+# After moving a pin, a failure here lists the forms to add or change; run it
+# once with --rom-sweep, which also looks for commands the ROM has gained.
 node tests/mailbox-commands-test.mjs   # or --release 2.1, --layouts-only
 
 # Browser: serve www/, open the page in headless Firefox, and for every built
 # release press Run in each mode it has, wait for the boot milestones
 # (Caliptra RT ready; in subsystem mode also the MCU runtime main loop), then
-# keep running 20 s more, failing on any fatal error or MCU halt. For 1.1 it
+# keep running 20 s more, failing on any fatal error or MCU halt. It then boots
+# again without firmware and loads it from the page. For 1.1 it
 # also boots the oldest ROM and firmware releases through the pickers. Needs
 # Node 22+ and Firefox; no npm packages.
 node tests/browser/boot-test.mjs   # or --release 2.0, --mode mcu, --out DIR

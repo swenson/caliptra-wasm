@@ -174,6 +174,40 @@ export function resolveIn(list, cmdKey) {
   return Object.values(list).includes(id) ? id : undefined;
 }
 
+// The commands each release's ROM takes while it waits for firmware. Keyed by
+// major version, or by release where those differ. It also takes
+// MANUF_DEBUG_UNLOCK_REQ_TOKEN, earlier in the boot and only when the unlock
+// was requested before it. On 1.x, GET_IDEV_ECC384_CSR needs ROM 1.2.
+const ROM_1X = [
+  "CAPABILITIES", "FIRMWARE_LOAD", "GET_IDEV_ECC384_CSR", "SELF_TEST_GET_RESULTS", "SELF_TEST_START",
+  "SHUTDOWN", "STASH_MEASUREMENT", "VERSION",
+];
+const ROM_2X = [
+  "CAPABILITIES", "CM_DERIVE_STABLE_KEY", "CM_HMAC", "CM_RANDOM_GENERATE", "CM_SHA",
+  "ECDSA384_SIGNATURE_VERIFY", "FIRMWARE_LOAD", "GET_IDEV_ECC384_CSR", "GET_IDEV_MLDSA87_CSR",
+  "GET_LDEV_ECC384_CERT", "GET_LDEV_MLDSA87_CERT", "MLDSA87_SIGNATURE_VERIFY", "RI_DOWNLOAD_FIRMWARE",
+  "SELF_TEST_GET_RESULTS", "SELF_TEST_START", "SHUTDOWN", "VERSION",
+];
+const ROM_COMMANDS = {
+  "1": ROM_1X,
+  "2.0": [...ROM_2X, "INSTALL_OWNER_PK_HASH", "STASH_MEASUREMENT"],
+  "2.1": [
+    ...ROM_2X, "INSTALL_OWNER_PK_HASH", "OCP_LOCK_REPORT_HEK_METADATA", "RI_DOWNLOAD_ENCRYPTED_FIRMWARE",
+    "STASH_MEASUREMENT", "ZEROIZE_UDS_FE",
+  ],
+  "2": [...ROM_2X, "OCP_LOCK_REPORT_HEK_METADATA", "RI_DOWNLOAD_ENCRYPTED_FIRMWARE", "ZEROIZE_UDS_FE"],
+};
+
+export function romCommands(release) {
+  return ROM_COMMANDS[release] ?? ROM_COMMANDS[release.split(".")[0]] ?? [];
+}
+
+// Commands that only the ROM takes; the runtime does not implement them.
+export const ROM_ONLY_COMMANDS = new Set([
+  "CM_SHA", "INSTALL_OWNER_PK_HASH", "MANUF_DEBUG_UNLOCK_REQ_TOKEN", "OCP_LOCK_REPORT_HEK_METADATA",
+  "RI_DOWNLOAD_ENCRYPTED_FIRMWARE", "RI_DOWNLOAD_FIRMWARE",
+]);
+
 // Request fields, in the order they are sent after the checksum:
 //   u8, u16, u32  a little-endian integer
 //   enum          a u32 with a fixed set of values; `since` is the first
@@ -420,7 +454,9 @@ const COMMAND_FIELDS = {
   ],
 
   MANUF_DEBUG_UNLOCK_REQ_TOKEN: [
-    {name: "token", type: "hex", size: 32, desc: "Unlock token (32 bytes)"},
+    // The token caliptra-sw's emulator sets the fuse from.
+    {name: "token", type: "hex", size: 32, desc: "Unlock token (the default matches the emulator's fuse)",
+      default: "d8922c55792b737f2913f3e5cbe654756252016eaee963a1dd4e753af787f096"},
   ],
 
   EXTERNAL_MAILBOX_CMD: [
@@ -772,7 +808,7 @@ const COMMAND_FIELDS = {
     {name: "reserved0", type: "u32", desc: "Reserved (0)"},
     {name: "total_slots", type: "u16", desc: "Total slots"},
     {name: "active_slots", type: "u16", desc: "Active slots"},
-    {name: "seed_state", type: "u16", desc: "Seed state (1 = programmed, 4 = programmed, empty)", default: 1},
+    {name: "seed_state", type: "u16", desc: "Seed state (4 = programmed, empty, as the emulator's seed fuses are; 1 = programmed)", default: 4},
     {name: "padding0", type: "pad", size: 2},
   ],
 
@@ -801,8 +837,8 @@ const COMMAND_FIELDS = {
 
   OCP_LOCK_INITIALIZE_MEK_SECRET: [
     {name: "reserved", type: "u32", desc: "Reserved (0)"},
-    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)"},
-    {name: "dpk", type: "hex", size: 32, desc: "Data protection key (DPK)"},
+    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)", default: "11".repeat(32)},
+    {name: "dpk", type: "hex", size: 32, desc: "Data protection key (DPK)", default: "22".repeat(32)},
   ],
 
   OCP_LOCK_MIX_MPK: [
@@ -820,7 +856,7 @@ const COMMAND_FIELDS = {
 
   OCP_LOCK_GENERATE_MPK: [
     {name: "reserved", type: "u32", desc: "Reserved (0)"},
-    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)"},
+    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)", default: "11".repeat(32)},
     {name: "metadata_len", type: "u32", desc: "MPK metadata size"},
     {name: "metadata", type: "hex", size: 32, desc: "MPK metadata"},
     ...SEALED_ACCESS_KEY,
@@ -828,7 +864,7 @@ const COMMAND_FIELDS = {
 
   OCP_LOCK_REWRAP_MPK: [
     {name: "reserved", type: "u32", desc: "Reserved (0)"},
-    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)"},
+    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)", default: "11".repeat(32)},
     {name: "current_locked_mpk", type: "hex", size: WRAPPED_KEY_SIZE, desc: "Current locked MPK"},
     ...SEALED_ACCESS_KEY,
     {name: "new_ak_ciphertext", type: "hex", size: 48, desc: "New access key ciphertext and tag"},
@@ -836,14 +872,14 @@ const COMMAND_FIELDS = {
 
   OCP_LOCK_ENABLE_MPK: [
     {name: "reserved", type: "u32", desc: "Reserved (0)"},
-    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)"},
+    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)", default: "11".repeat(32)},
     ...SEALED_ACCESS_KEY,
     {name: "locked_mpk", type: "hex", size: WRAPPED_KEY_SIZE, desc: "Locked MPK"},
   ],
 
   OCP_LOCK_TEST_ACCESS_KEY: [
     {name: "reserved", type: "u32", desc: "Reserved (0)"},
-    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)"},
+    {name: "sek", type: "hex", size: 32, desc: "Storage encryption key secret (SEK)", default: "11".repeat(32)},
     {name: "nonce", type: "hex", size: 32, desc: "Nonce (32 bytes)"},
     {name: "locked_mpk", type: "hex", size: WRAPPED_KEY_SIZE, desc: "Locked MPK"},
     ...SEALED_ACCESS_KEY,

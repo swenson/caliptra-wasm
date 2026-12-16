@@ -153,6 +153,16 @@
             <span class="hint">Set the <code>GENERATE_IDEVID_CSR</code> manufacturing flag before boot, as a manufacturing tester does over JTAG. The ROM then builds the IDevID certificate request, hands it to the SoC through the mailbox and waits for the flag to clear before it boots on. <a href="#provisioning">Provisioning</a>, further down this page, takes it from there. Ticking this also selects the Manufacturing lifecycle, the state a device is in at that point on a production line.</span>
           </div>
           <div class="check">
+            <input type="checkbox" id="stop-in-rom">
+            <label for="stop-in-rom">Stop before loading firmware</label>
+            <span class="hint">Stay in the ROM and take its mailbox commands until you press <strong>Load firmware</strong>. Commands marked “ROM only” in the Mailbox menu work only at this stage.</span>
+          </div>
+          <div class="check">
+            <input type="checkbox" id="manuf-unlock">
+            <label for="manuf-unlock">Request manufacturing debug unlock</label>
+            <span class="hint">Set the unlock request before the ROM starts. The ROM then waits for <code>MANUF_DEBUG_UNLOCK_REQ_TOKEN</code> before it boots on. Ticking this also selects the Manufacturing lifecycle, the subsystem boot flow, debug intent and <strong>Stop before loading firmware</strong>, which it needs.</span>
+          </div>
+          <div class="check">
             <input type="checkbox" id="debug-intent">
             <label for="debug-intent">Debug intent</label>
             <span class="hint">Signal debug unlock intent by setting the <code>debug_locked</code> and <code>debug_intent</code> straps. Turn this on before sending the commands built on the <a href="debug-unlock.html">debug unlock</a> page.</span>
@@ -264,10 +274,11 @@
           <button type="button" id="btn-run" class="primary" disabled>Run</button>
           <button type="button" id="btn-stop" disabled>Pause</button>
           <button type="button" id="btn-reset" disabled>Reset</button>
+          <button type="button" id="btn-load-fw" hidden>Load firmware</button>
           <span class="spacer"></span>
           <div class="check" style="margin: 0">
             <input type="checkbox" id="start-paused">
-            <label for="start-paused" title="Caliptra boots while the emulator is created, so a paused start stops after boot rather than at cycle 0.">Start paused after boot</label>
+            <label for="start-paused" title="Caliptra boots while the emulator is created, so a paused start stops after boot rather than at cycle 0. With Stop before loading firmware, it stops as the ROM starts.">Start paused after boot</label>
           </div>
         </div>
         <div class="toolbar">

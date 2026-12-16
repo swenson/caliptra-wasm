@@ -16,6 +16,8 @@ import {
   packFields,
   parseHex,
   resolveIn,
+  ROM_ONLY_COMMANDS,
+  romCommands,
 } from "./mailbox-commands.js";
 
 let init, CaliptraEmulator, McuEmulator, fwPkHashes, csrHmacKey;
@@ -64,9 +66,12 @@ const subsystemModeInput = document.getElementById("subsystem-mode");
 const ocpLockInput = document.getElementById("ocp-lock");
 const debugIntentInput = document.getElementById("debug-intent");
 const provisioningInput = document.getElementById("provisioning-mode");
+const stopInRomInput = document.getElementById("stop-in-rom");
+const manufUnlockInput = document.getElementById("manuf-unlock");
 const btnRun = document.getElementById("btn-run");
 const btnStop = document.getElementById("btn-stop");
 const btnReset = document.getElementById("btn-reset");
+const btnLoadFw = document.getElementById("btn-load-fw");
 const statusEl = document.getElementById("status");
 const statsEl = document.getElementById("stats");
 const uartOutput = document.getElementById("uart-output");
@@ -510,6 +515,9 @@ function updateModeVisibility() {
   ocpLockInput.closest(".check").hidden = isMcu || !releaseFeatures.ocp_lock;
   // The MCU emulator cannot hand over the IDevID CSR at boot.
   provisioningInput.closest(".check").hidden = isMcu;
+  // The MCU ROM loads Caliptra's firmware in MCU mode.
+  stopInRomInput.closest(".check").hidden = isMcu;
+  manufUnlockInput.closest(".check").hidden = isMcu || !releaseFeatures.subsystem;
   // OTP panels only visible in MCU mode
   otpPanel.hidden = !isMcu;
   otpLogPanel.hidden = !isMcu;
@@ -519,10 +527,25 @@ updateModeVisibility();
 
 // The IDevID CSR is requested in manufacturing, so select that lifecycle
 // along with it (it can be changed back; the flag works in any lifecycle).
+// The CSR is collected while the emulator is created, before the unlock token
+// could be sent, so the two requests exclude each other.
 provisioningInput.addEventListener("change", () => {
-  if (provisioningInput.checked && lifecycleSelect.value === "production") {
-    lifecycleSelect.value = "manufacturing";
-  }
+  if (!provisioningInput.checked) return;
+  manufUnlockInput.checked = false;
+  if (lifecycleSelect.value === "production") lifecycleSelect.value = "manufacturing";
+});
+
+// The ROM takes the manufacturing unlock token only in this configuration.
+manufUnlockInput.addEventListener("change", () => {
+  if (!manufUnlockInput.checked) return;
+  provisioningInput.checked = false;
+  lifecycleSelect.value = "manufacturing";
+  subsystemModeInput.checked = true;
+  debugIntentInput.checked = true;
+  stopInRomInput.checked = true;
+});
+stopInRomInput.addEventListener("change", () => {
+  if (!stopInRomInput.checked) manufUnlockInput.checked = false;
 });
 
 // Show/hide fields based on selected command and input mode
@@ -564,6 +587,11 @@ let customMcuFw = null;
 let customMcuRom = null;
 let startTime = 0;
 let mcuExitReported = false;
+
+// Who takes Caliptra's mailbox commands: "unlock" (the ROM, waiting for the
+// manufacturing unlock token), "rom" (the ROM, waiting for firmware) or
+// "runtime" (the firmware has been loaded, though it may still be booting).
+let stage = "runtime";
 
 // Each animation frame steps the emulator in batches until this much time
 // has passed, so the emulator runs as fast as the browser allows while the
@@ -834,6 +862,7 @@ function createEmulator() {
       emulator = null;
     }
     mcuExitReported = false;
+    stage = "runtime";
 
     if (mode === "mcu") {
       // MCU + Caliptra mode
@@ -864,7 +893,7 @@ function createEmulator() {
       // Caliptra-only mode
       const vendorPk = vendorPkInput.value.trim();
       const ownerPk = ownerPkInput.value.trim();
-      const fw = getFw();
+      const fw = stopInRomInput.checked ? null : getFw();
       const socManifest = getSocManifest();
       const mcuFw = getMcuFw();
       const lifecycle = lifecycleSelect.value;
@@ -887,6 +916,14 @@ function createEmulator() {
         fusesJson,
         provisioningInput.checked
       );
+      if (!fw) {
+        stage = "rom";
+        // The ROM has not run yet, so it will see the request.
+        if (manufUnlockInput.checked) {
+          emulator.set_manuf_dbg_unlock_req(true);
+          stage = "unlock";
+        }
+      }
 
       // Caliptra boots while the emulator is created: the ROM runs, and with
       // firmware the boot carries on until the runtime is loaded. Show what
@@ -902,6 +939,7 @@ function createEmulator() {
 
     statsEl.textContent = "";
     btnMboxSend.disabled = false;
+    updateLoadButton();
     updateFuseDisplay();
     if (emuModeSelect.value === "mcu") {
       renderOtpMemory();
@@ -1003,6 +1041,45 @@ function runLoop() {
   animFrameId = requestAnimationFrame(runLoop);
 }
 
+// The options that are read when the emulator is created.
+function setBootInputsDisabled(disabled) {
+  for (const el of [
+    emuModeSelect, romReleaseSelect, fwReleaseSelect, romFileInput, fwFileInput, socManifestFileInput,
+    mcuFwFileInput, mcuRomFileInput, vendorPkInput, ownerPkInput, lifecycleSelect, subsystemModeInput,
+    ocpLockInput, debugIntentInput, provisioningInput, stopInRomInput, manufUnlockInput,
+  ]) {
+    el.disabled = disabled;
+  }
+}
+
+// Load firmware is offered while Caliptra is in the ROM.
+function updateLoadButton() {
+  btnLoadFw.hidden = !emulator || stage === "runtime";
+  btnLoadFw.disabled = mailboxBusy || stage !== "rom" || !getFw();
+  btnLoadFw.title = stage === "unlock"
+    ? "The ROM is waiting for MANUF_DEBUG_UNLOCK_REQ_TOKEN"
+    : getFw() ? "" : "Choose a firmware bundle and reset";
+}
+
+btnLoadFw.addEventListener("click", () => {
+  if (!emulator || mailboxBusy || stage !== "rom") return;
+  const status = [statusEl.textContent, statusEl.className.replace(/^status ?/, "")];
+  setStatus("Loading firmware", "running");
+  withRunLoopPaused(async () => {
+    // Let the status show: loading blocks the page for a few seconds.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    try {
+      emulator.load_firmware(getFw(), getSocManifest(), getMcuFw());
+      setStatus(...status);
+    } catch (err) {
+      appendConsole(uartOutput, `[WASM] Loading the firmware failed: ${err}\n`);
+      setStatus("Loading the firmware failed", "exited");
+    }
+    stage = "runtime";
+    drainOutput();
+  });
+});
+
 // Button handlers
 const startPaused = document.getElementById("start-paused");
 
@@ -1017,21 +1094,7 @@ btnRun.addEventListener("click", () => {
   // don't begin the run loop. Disable the input controls (Run was clicked) but
   // leave step buttons enabled and let user step through manually.
   if (startPaused.checked) {
-    emuModeSelect.disabled = true;
-    romReleaseSelect.disabled = true;
-    fwReleaseSelect.disabled = true;
-    romFileInput.disabled = true;
-    fwFileInput.disabled = true;
-    socManifestFileInput.disabled = true;
-    mcuFwFileInput.disabled = true;
-    mcuRomFileInput.disabled = true;
-    vendorPkInput.disabled = true;
-    ownerPkInput.disabled = true;
-    lifecycleSelect.disabled = true;
-    subsystemModeInput.disabled = true;
-    ocpLockInput.disabled = true;
-    debugIntentInput.disabled = true;
-    provisioningInput.disabled = true;
+    setBootInputsDisabled(true);
     setStatus("Paused after boot", "stopped");
     btnRun.disabled = false;
     btnStop.disabled = true;
@@ -1045,21 +1108,7 @@ btnRun.addEventListener("click", () => {
   btnRun.disabled = true;
   btnStop.disabled = false;
   setStepButtonsDisabled(true);
-  emuModeSelect.disabled = true;
-  romReleaseSelect.disabled = true;
-  fwReleaseSelect.disabled = true;
-  romFileInput.disabled = true;
-  fwFileInput.disabled = true;
-  socManifestFileInput.disabled = true;
-  mcuFwFileInput.disabled = true;
-  mcuRomFileInput.disabled = true;
-  vendorPkInput.disabled = true;
-  ownerPkInput.disabled = true;
-  lifecycleSelect.disabled = true;
-  subsystemModeInput.disabled = true;
-  ocpLockInput.disabled = true;
-  debugIntentInput.disabled = true;
-  provisioningInput.disabled = true;
+  setBootInputsDisabled(true);
 
   animFrameId = requestAnimationFrame(runLoop);
 });
@@ -1156,21 +1205,8 @@ btnReset.addEventListener("click", () => {
   btnStop.disabled = true;
   setStepButtonsDisabled(true);
   btnMboxSend.disabled = true;
-  emuModeSelect.disabled = false;
-  romReleaseSelect.disabled = false;
-  fwReleaseSelect.disabled = false;
-  romFileInput.disabled = false;
-  fwFileInput.disabled = false;
-  socManifestFileInput.disabled = false;
-  mcuFwFileInput.disabled = false;
-  mcuRomFileInput.disabled = false;
-  vendorPkInput.disabled = false;
-  ownerPkInput.disabled = false;
-  lifecycleSelect.disabled = false;
-  subsystemModeInput.disabled = false;
-  ocpLockInput.disabled = false;
-  debugIntentInput.disabled = false;
-  provisioningInput.disabled = false;
+  setBootInputsDisabled(false);
+  updateLoadButton();
   provisioning?.emulatorReset();
 });
 
@@ -1703,6 +1739,37 @@ function formatRawResponse(respBuf) {
 
 // --- Mailbox Send handler ---
 
+// Throws if Caliptra is at a stage that does not take the command. The ROM
+// stops with a fatal error on a command it does not take.
+function checkStage(cmdId) {
+  if (stage === "runtime") return;
+  const unlock = cmdId === commandId("MANUF_DEBUG_UNLOCK_REQ_TOKEN");
+  if (stage === "unlock" && !unlock) {
+    throw new Error("the ROM is waiting for MANUF_DEBUG_UNLOCK_REQ_TOKEN and takes no other command");
+  }
+  if (stage === "rom" && unlock) {
+    throw new Error("the ROM takes this command only after Request manufacturing debug unlock (under Boot options), once per boot");
+  }
+  if (stage === "rom" && !romCommands(RELEASE).some((cmdKey) => commandId(cmdKey) === cmdId)) {
+    throw new Error("the ROM does not take this command. Press Load firmware first");
+  }
+}
+
+// Step until the runtime takes mailbox commands, if firmware was loaded and is
+// still booting. On 2.0 a command sent earlier leaves the mailbox locked.
+// Returns early on a fatal error or after WAIT_LIMIT cycles.
+async function waitForRuntime() {
+  if (stage !== "runtime" || !emulator.ready_for_runtime) return;
+  const STEPS = 200_000;
+  const WAIT_LIMIT = 100_000_000;
+  for (let cycles = 0; cycles < WAIT_LIMIT && !emulator.ready_for_runtime(); cycles += STEPS) {
+    if (parseInt(JSON.parse(emulator.get_error_registers()).cptra_fw_error_fatal, 16) !== 0) return;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    emulator.step(STEPS);
+    drainOutput();
+  }
+}
+
 // Run one mailbox command. On the core emulator this uses the non-blocking
 // API and steps the emulator from animation frames, so long commands (the
 // software ML-DSA commands on 1.x take tens of millions of cycles) keep the
@@ -1710,6 +1777,8 @@ function formatRawResponse(respBuf) {
 // response bytes, or null if there were none.
 let mailboxBusy = false;
 async function sendMailbox(cmdId, reqData, onProgress) {
+  checkStage(cmdId);
+  await waitForRuntime();
   if (!emulator.mailbox_start) {
     const resp = emulator.mailbox_execute(cmdId, reqData);
     return resp == null ? null : new Uint8Array(resp);
@@ -1726,7 +1795,14 @@ async function sendMailbox(cmdId, reqData, onProgress) {
     drainOutput();
     if (onProgress) onProgress(cycles + STEPS);
   }
-  const resp = emulator.mailbox_finish();
+  let resp;
+  try {
+    resp = emulator.mailbox_finish();
+  } finally {
+    // The firmware finishes some commands after the response is read.
+    emulator.step(STEPS);
+    if (stage === "unlock") stage = "rom";
+  }
   return resp == null ? null : new Uint8Array(resp);
 }
 
@@ -1748,6 +1824,7 @@ async function withRunLoopPaused(fn) {
   }
   mailboxBusy = true;
   btnMboxSend.disabled = true;
+  updateLoadButton();
   setStepButtonsDisabled(true);
   provisioning?.updateButtons();
   try {
@@ -1755,6 +1832,7 @@ async function withRunLoopPaused(fn) {
   } finally {
     mailboxBusy = false;
     btnMboxSend.disabled = !emulator;
+    updateLoadButton();
     provisioning?.updateButtons();
     updateFuseDisplay();
     updateErrorDecoder();
@@ -1782,6 +1860,8 @@ btnMboxSend.addEventListener("click", () => {
   withRunLoopPaused(async () => {
     try {
       if (cmdKey === "CM_SHA_HASH") {
+        checkStage(CMD_CM_SHA_INIT);
+        await waitForRuntime();
         mboxResponse.textContent = executeCmShaHash(emulator);
         drainOutput();
         return;
@@ -1792,6 +1872,7 @@ btnMboxSend.addEventListener("click", () => {
         return;
       }
       const id = commandId(cmdKey);
+      checkStage(id);
       let output = `Sending ${cmdKey} (0x${id.toString(16).padStart(8, "0")})...\n\n`;
 
       // Build request
@@ -1827,6 +1908,9 @@ btnMboxSend.addEventListener("click", () => {
       const buf = await sendMailbox(id, reqData, (cycles) => {
         mboxResponse.textContent = output + `Running… ${cycles.toLocaleString()} cycles\n`;
       });
+      if (cmdKey === "MANUF_DEBUG_UNLOCK_REQ_TOKEN" && emulator.manuf_dbg_unlock_success) {
+        output += `Debug unlock ${emulator.manuf_dbg_unlock_success() ? "succeeded" : "failed"}\n\n`;
+      }
       if (buf == null) {
         output += "Response: (no data returned)\n";
       } else {
@@ -1845,6 +1929,10 @@ btnMboxSend.addEventListener("click", () => {
       drainOutput();
     } catch (err) {
       mboxResponse.textContent += `Error: ${err}\n`;
+      if (stage === "runtime" && ROM_ONLY_COMMANDS.has(cmdKey)) {
+        mboxResponse.textContent += "Only the ROM takes this command. Reset and tick Stop before loading firmware " +
+          "under Boot options (Caliptra only mode).\n";
+      }
     }
   });
 });
@@ -1904,6 +1992,7 @@ function annotateMailboxCommands() {
       if (tag) tags.push(tag);
       if (runtimeCommandList && resolveIn(runtimeCommandList, opt.value) === undefined) available = false;
     }
+    if (ROM_ONLY_COMMANDS.has(opt.value)) tags.push("ROM only");
     opt.textContent = tags.length ? `${opt.dataset.label} (${tags.join(", ")})` : opt.dataset.label;
     opt.disabled = !available;
     opt.title = available ? "" : `Not available on Caliptra ${RELEASE}${runtimeCommandList ? " with this runtime" : ""}`;

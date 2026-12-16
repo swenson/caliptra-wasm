@@ -167,7 +167,8 @@ pub(crate) fn download_idevid_csr<M: caliptra_hw_model::HwModel>(
     Ok(csr)
 }
 
-/// Steps `model` until the ROM is ready for the firmware image.
+/// Steps `model` until the ROM is ready for the firmware image. Fails on a
+/// fatal error, or if the ROM is still not ready after `MAX_WAIT_CYCLES`.
 pub(crate) fn wait_ready_for_fw<M: caliptra_hw_model::HwModel>(
     model: &mut M,
 ) -> Result<(), String> {
@@ -176,6 +177,12 @@ pub(crate) fn wait_ready_for_fw<M: caliptra_hw_model::HwModel>(
     for _ in 0..MAX_WAIT_CYCLES {
         if model.ready_for_fw() {
             return Ok(());
+        }
+        let fatal = model.soc_ifc().cptra_fw_error_fatal().read();
+        if fatal != 0 {
+            return Err(format!(
+                "fatal error 0x{fatal:08x} before the ROM was ready for firmware"
+            ));
         }
         model.step();
     }

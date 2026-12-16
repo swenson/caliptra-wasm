@@ -7,9 +7,14 @@
 //   * each request form has the size and field offsets of the firmware's
 //     request struct (www/v<release>/mailbox-layouts.json, which
 //     tools/build-mailbox-layouts.py writes);
-//   * requests packed by the forms work on the release's default firmware.
+//   * requests packed by the forms work on the release's default firmware;
+//   * the commands listed as the ROM's are the ones its ROM takes, and the
+//     flows that start in the ROM work (manufacturing debug unlock, OCP LOCK).
 //
-// Usage: node tests/mailbox-commands-test.mjs [--release R]... [--layouts-only]
+// Usage: node tests/mailbox-commands-test.mjs [--release R]... [--layouts-only] [--rom-sweep]
+//
+// --rom-sweep also checks that the ROM takes no command missing from its
+// list. It boots once per refused command, about a minute per 2.x release.
 //
 // Run ./build-wasm.sh first. Needs Node 22+ and no npm packages.
 
@@ -20,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   COMMAND_INFO, fieldSize, fieldsFor, makeChecksummedRequest, packFields, resolveIn,
+  romCommands, ROM_ONLY_COMMANDS,
 } from "../www/mailbox-commands.js";
 
 const WWW = resolve(dirname(fileURLToPath(import.meta.url)), "..", "www");
@@ -118,9 +124,21 @@ function checkMenu() {
 
 // ------------------------------------------------------------------ firmware
 
-// The core emulator of a release, booted to the runtime with its defaults.
+// The core emulator of a release, with its default images.
 class Emulator {
+  // Boot to the runtime.
   static async boot(release) {
+    const self = await Emulator.create(release);
+    self.waitForRuntime();
+    return self;
+  }
+
+  // Start the ROM without firmware.
+  static bootRom(release, options = {}) {
+    return Emulator.create(release, { ...options, inRom: true });
+  }
+
+  static async create(release, { inRom = false, lifecycle = "production", debugIntent = false } = {}) {
     const dir = join(WWW, `v${release}`);
     const file = (n) => (existsSync(join(dir, n)) ? new Uint8Array(readFileSync(join(dir, n))) : undefined);
     const mod = await import(pathToFileURL(join(dir, "caliptra_wasm_demo.js")));
@@ -131,13 +149,30 @@ class Emulator {
     self.fw = file("default-fw.bin");
     const pk = JSON.parse(mod.fw_pk_hashes(self.fw));
     const subsystem = !release.startsWith("1.");
+    self.manifest = file("default-soc-manifest.bin");
+    self.mcuFw = file("default-mcu-runtime.bin");
     self.emu = new mod.CaliptraEmulator(
-      file("default-rom.bin"), pk.vendor_pk_hash, pk.owner_pk_hash, self.fw, file("default-soc-manifest.bin"),
-      "production", subsystem, subsystem && release !== "2.0", file("default-mcu-runtime.bin"), false, "", false);
+      file("default-rom.bin"), pk.vendor_pk_hash, pk.owner_pk_hash, inRom ? undefined : self.fw, self.manifest,
+      lifecycle, subsystem, subsystem && release !== "2.0", self.mcuFw, debugIntent, "", false);
     if (self.emu.boot_error()) throw new Error(`${release}: ${self.emu.boot_error()}`);
-    self.stepUntil(() => self.emu.ready_for_runtime(), "the runtime");
-    self.emu.step(2_000_000);
     return self;
+  }
+
+  waitForRuntime() {
+    this.stepUntil(() => this.emu.ready_for_runtime(), "the runtime");
+    this.emu.step(2_000_000);
+  }
+
+  loadFirmware() {
+    this.emu.load_firmware(this.fw, this.manifest, this.mcuFw);
+    this.waitForRuntime();
+  }
+
+  // The name of the fatal error Caliptra has stopped with, or null.
+  fatalError() {
+    const code = JSON.parse(this.emu.get_error_registers()).cptra_fw_error_fatal;
+    if (parseInt(code, 16) === 0) return null;
+    return readJson(`v${this.release}`, "error-codes.json").caliptra[code]?.name ?? code;
   }
 
   stepUntil(done, what) {
@@ -149,12 +184,13 @@ class Emulator {
   }
 
   // Send a command as the page's form does and return the response.
-  send(cmdKey, values = {}) {
+  // `hash: false` leaves the SHA accelerator alone (the ROM holds its lock).
+  send(cmdKey, values = {}, { hash = true } = {}) {
     const fields = fieldsFor(this.release, cmdKey);
     const filled = Object.fromEntries(fields.map((f) => [f.name, f.options ? f.options[0].value : f.default ?? ""]));
     for (const name of Object.keys(values)) if (!(name in filled)) throw new Error(`${cmdKey} has no field ${name}`);
     const all = { ...filled, ...values };
-    for (const f of fields) if (f.type === "sha-acc") this.emu.sha_acc_hash_sha384(Buffer.from(all[f.name], "hex"));
+    for (const f of fields) if (hash && f.type === "sha-acc") this.emu.sha_acc_hash_sha384(Buffer.from(all[f.name], "hex"));
     const id = resolveIn(this.commands, cmdKey);
     return this.sendRaw(id, cmdKey, makeChecksummedRequest(id, packFields(fields, all)));
   }
@@ -192,8 +228,70 @@ function isError(release, message, name) {
   return readJson(`v${release}`, "error-codes.json").caliptra[key]?.name === name;
 }
 
+// Send the commands listed as the ROM's, or with `sweep` every command of the
+// release, to its ROM and compare the ones it takes with the list.
+async function checkRomCommands(release, sweep) {
+  const commands = idsByName(readJson(`v${release}`, "mailbox-commands.json"));
+  // 1.0's default ROM predates GET_IDEV_CSR, which ROM 1.2 added.
+  const listed = romCommands(release).filter((c) => !(release === "1.0" && c === "GET_IDEV_ECC384_CSR"));
+  const taken = [];
+  let e = null;
+  for (const cmdKey of sweep ? Object.keys(COMMAND_INFO) : listed) {
+    if (resolveIn(commands, cmdKey) === undefined) continue;
+    e ??= await Emulator.bootRom(release);
+    let error = "";
+    try {
+      e.send(cmdKey, {}, { hash: false });
+    } catch (err) {
+      error = String(err);
+    }
+    if (!isError(release, error, "FW_PROC_MAILBOX_INVALID_COMMAND")) taken.push(cmdKey);
+    if (e.fatalError() || cmdKey.includes("FIRMWARE")) {
+      e.emu.free();
+      e = null;
+    }
+  }
+  const missing = taken.filter((c) => !listed.includes(c));
+  const extra = listed.filter((c) => !taken.includes(c));
+  if (missing.length || extra.length) {
+    throw new Error(`${release} ROM commands: not listed ${missing.join(", ") || "none"}; ` +
+      `listed but not taken ${extra.join(", ") || "none"}`);
+  }
+  console.log(`  the ROM takes the ${taken.length} commands listed for it`);
+}
+
+async function checkRomFlows2x(release) {
+  // Manufacturing debug unlock, with the right token and a wrong one.
+  const unlock = { lifecycle: "manufacturing", debugIntent: true };
+  let e = await Emulator.bootRom(release, unlock);
+  e.emu.set_manuf_dbg_unlock_req(true);
+  e.send("MANUF_DEBUG_UNLOCK_REQ_TOKEN");
+  expect(e.emu.manuf_dbg_unlock_success() && !e.fatalError(), "MANUF_DEBUG_UNLOCK_REQ_TOKEN unlocks with the default token");
+  e.loadFirmware();
+  expect(!e.fatalError(), "the firmware boots after a debug unlock");
+  e = await Emulator.bootRom(release, unlock);
+  e.emu.set_manuf_dbg_unlock_req(true);
+  e.send("MANUF_DEBUG_UNLOCK_REQ_TOKEN", { token: "00".repeat(32) });
+  expect(!e.emu.manuf_dbg_unlock_success() && e.fatalError() === "SS_DBG_UNLOCK_MANUF_INVALID_TOKEN",
+    "MANUF_DEBUG_UNLOCK_REQ_TOKEN rejects a wrong token");
+
+  // OCP LOCK: the MEK needs the HEK, which is reported in the ROM.
+  if (release === "2.0") return;
+  e = await Emulator.bootRom(release);
+  e.send("OCP_LOCK_REPORT_HEK_METADATA");
+  e.loadFirmware();
+  e.send("OCP_LOCK_INITIALIZE_MEK_SECRET");
+  expect(e.send("OCP_LOCK_DERIVE_MEK").length === 28, "OCP_LOCK_DERIVE_MEK after reporting the HEK in the ROM");
+}
+
 async function check2x(release) {
   const e = await Emulator.boot(release);
+  for (const cmdKey of ROM_ONLY_COMMANDS) {
+    if (resolveIn(e.commands, cmdKey) === undefined) continue;
+    if (!isError(release, e.sendError(cmdKey), "RUNTIME_UNIMPLEMENTED_COMMAND")) {
+      throw new Error(`${release}: the runtime takes ${cmdKey}, which is listed as ROM only`);
+    }
+  }
   const CMK = [8, 136];
 
   // An AES key, imported and generated, encrypts and decrypts.
@@ -253,11 +351,13 @@ async function check1x(release) {
 const args = process.argv.slice(2);
 let releases = [];
 let layoutsOnly = false;
+let romSweep = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--release") releases.push(args[++i]);
   else if (args[i] === "--layouts-only") layoutsOnly = true;
+  else if (args[i] === "--rom-sweep") romSweep = true;
   else {
-    console.log("usage: mailbox-commands-test.mjs [--release R]... [--layouts-only]");
+    console.log("usage: mailbox-commands-test.mjs [--release R]... [--layouts-only] [--rom-sweep]");
     process.exit(args[i] === "-h" || args[i] === "--help" ? 0 : 1);
   }
 }
@@ -269,6 +369,9 @@ if (!layoutsOnly) {
   for (const release of releases) {
     console.log(`${release}: sending commands to the default firmware`);
     await (release.startsWith("1.") ? check1x : check2x)(release);
+    console.log(`${release}: sending commands to the ROM`);
+    await checkRomCommands(release, romSweep);
+    if (!release.startsWith("1.")) await checkRomFlows2x(release);
   }
 }
 console.log("Mailbox commands ok.");

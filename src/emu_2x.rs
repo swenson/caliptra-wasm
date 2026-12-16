@@ -134,6 +134,27 @@ fn read_fuse_registers_json(mgr: &mut impl SocManager) -> String {
     json
 }
 
+/// Hand the firmware to a ROM that is ready for it, as `HwModel::boot` does:
+/// through the recovery interface in subsystem mode, else through the mailbox.
+fn upload_firmware(
+    model: &mut ModelEmulated,
+    fw: &[u8],
+    soc_manifest: Option<&[u8]>,
+    mcu_fw: Option<&[u8]>,
+) -> Result<(), String> {
+    // The 2.2 runtime waits for the SoC to end the measurement stash before
+    // it takes commands.
+    #[cfg(feature = "caliptra-2-2")]
+    model.assert_end_of_stash();
+    let subsystem_mode = model.soc_ifc().cptra_hw_config().read().subsystem_mode_en();
+    if subsystem_mode {
+        model.upload_firmware_rri(fw, soc_manifest, mcu_fw)
+    } else {
+        model.upload_firmware(fw)
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// The Caliptra emulator, exposed to JavaScript via wasm-bindgen.
 #[wasm_bindgen]
 pub struct CaliptraEmulator {
@@ -142,6 +163,8 @@ pub struct CaliptraEmulator {
     total_steps: u64,
     boot_error: Option<String>,
     idevid_csr: Option<Vec<u8>>,
+    /// Whether firmware was handed to the ROM, at boot or by `load_firmware`.
+    fw_uploaded: bool,
 }
 
 #[wasm_bindgen]
@@ -152,7 +175,8 @@ impl CaliptraEmulator {
     /// * `rom` - The ROM binary image (96KB expected)
     /// * `vendor_pk_hash_hex` - Vendor PK hash as 96-char hex string (or empty for zeros)
     /// * `owner_pk_hash_hex` - Owner PK hash as 96-char hex string (or empty for zeros)
-    /// * `fw_image` - Optional firmware image bundle (serialized ImageBundle)
+    /// * `fw_image` - Optional firmware image bundle (serialized ImageBundle).
+    ///   Without it Caliptra stays in the ROM (see `load_firmware`)
     /// * `soc_manifest` - Optional SoC manifest (authorization manifest bytes)
     /// * `lifecycle` - Device lifecycle: "unprovisioned", "manufacturing", or "production"
     /// * `subsystem_mode` - Whether to boot the emulator in subsystem mode
@@ -267,16 +291,7 @@ impl CaliptraEmulator {
                     return Ok(());
                 };
                 wait_ready_for_fw(&mut model)?;
-                // The 2.2 runtime waits for the SoC to end the measurement
-                // stash before it takes commands.
-                #[cfg(feature = "caliptra-2-2")]
-                model.assert_end_of_stash();
-                if subsystem_mode {
-                    model.upload_firmware_rri(fw, soc_manifest.as_deref(), mcu_fw.as_deref())
-                } else {
-                    model.upload_firmware(fw)
-                }
-                .map_err(|e| e.to_string())
+                upload_firmware(&mut model, fw, soc_manifest.as_deref(), mcu_fw.as_deref())
             })()
         } else {
             model
@@ -297,7 +312,31 @@ impl CaliptraEmulator {
                 .err()
                 .map(|e| format!("[WASM] Boot error: {e}\n")),
             idevid_csr,
+            fw_uploaded: fw_image.is_some(),
         })
+    }
+
+    /// Load the firmware into an emulator created without `fw_image`, which
+    /// stays in the ROM and takes the ROM's mailbox commands until then. Steps
+    /// until the ROM is ready for the firmware, then until it has taken the
+    /// bundle. The runtime is up once `ready_for_runtime` returns true.
+    ///
+    /// `soc_manifest` and `mcu_fw` are used in subsystem mode only.
+    ///
+    /// Fails without side effects if firmware was already handed to the ROM.
+    /// If the ROM does not become ready (it may be waiting for a debug unlock
+    /// command), the firmware is not handed over and the call can be repeated.
+    /// A bundle the ROM rejects is a fatal error, which needs a new emulator. In
+    /// subsystem mode the ROM verifies the bundle after this returns, so check
+    /// `get_error_registers` while stepping.
+    pub fn load_firmware(
+        &mut self,
+        fw: &[u8],
+        soc_manifest: Option<Vec<u8>>,
+        mcu_fw: Option<Vec<u8>>,
+    ) -> Result<(), JsValue> {
+        self.try_load_firmware(fw, soc_manifest.as_deref(), mcu_fw.as_deref())
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     /// What the ROM sent the SoC when the emulator was created with
@@ -411,9 +450,20 @@ impl CaliptraEmulator {
     }
 
     /// Set the manufacturing debug unlock request bit in ss_dbg_service_reg_req.
-    /// Must be called before sending MANUF_DEBUG_UNLOCK_REQ_TOKEN.
+    /// The ROM reads it once, early in its boot, so set it before the first
+    /// `step` of an emulator created without `fw_image`. The ROM then waits
+    /// for MANUF_DEBUG_UNLOCK_REQ_TOKEN.
     pub fn set_manuf_dbg_unlock_req(&mut self, val: bool) {
         write_ss_dbg_service_reg_req!(self.model.soc_ifc(), |w| w.manuf_dbg_unlock_req(val));
+    }
+
+    /// Whether the ROM accepted the manufacturing debug unlock token.
+    pub fn manuf_dbg_unlock_success(&mut self) -> bool {
+        #[cfg(feature = "caliptra-2-0")]
+        let rsp = self.model.soc_ifc().ss_dbg_manuf_service_reg_rsp().read();
+        #[cfg(not(feature = "caliptra-2-0"))]
+        let rsp = self.model.soc_ifc().ss_dbg_service_reg_rsp().read();
+        rsp.manuf_dbg_unlock_success()
     }
 
     /// Get all Caliptra fuse register values as a JSON object.
@@ -449,6 +499,22 @@ impl CaliptraEmulator {
     /// and `pcr_control` (32 hex u32s).
     pub fn get_keyvault(&mut self) -> String {
         format_keyvault_json(self.model.key_vault_snapshot())
+    }
+}
+
+impl CaliptraEmulator {
+    fn try_load_firmware(
+        &mut self,
+        fw: &[u8],
+        soc_manifest: Option<&[u8]>,
+        mcu_fw: Option<&[u8]>,
+    ) -> Result<(), String> {
+        if self.fw_uploaded {
+            return Err("the firmware has already been loaded".into());
+        }
+        wait_ready_for_fw(&mut self.model)?;
+        self.fw_uploaded = true;
+        upload_firmware(&mut self.model, fw, soc_manifest, mcu_fw)
     }
 }
 
@@ -889,6 +955,42 @@ mod tests {
             serde_json::from_str(&kv).expect("get_keyvault() returned invalid JSON");
         assert_eq!(parsed["keys"].as_array().unwrap().len(), 24);
         assert_eq!(parsed["pcrs"].as_array().unwrap().len(), 32);
+    }
+
+    /// An emulator created without firmware stays in the ROM until
+    /// `load_firmware`, which works once. Covers both ways the ROM takes
+    /// firmware.
+    #[test]
+    fn test_load_firmware_after_boot() {
+        let _guard = EMULATOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let asset = |name| std::fs::read(test_asset(name)).expect(name);
+        let fw = asset("default-fw.bin");
+        let soc_manifest = asset("default-soc-manifest.bin");
+        let mcu_fw = asset("default-mcu-runtime.bin");
+        for subsystem_mode in [true, false] {
+            let mut emu = CaliptraEmulator::new(
+                &asset("default-rom.bin"),
+                "",
+                "",
+                None,
+                None,
+                "unprovisioned",
+                subsystem_mode,
+                subsystem_mode,
+                None,
+                false,
+                "",
+                false,
+            )
+            .unwrap();
+            emu.step(30_000_000);
+            assert!(!emu.ready_for_runtime());
+            let mut load = || emu.try_load_firmware(&fw, Some(&soc_manifest), Some(&mcu_fw));
+            load().unwrap();
+            assert!(load().is_err());
+            emu.step(60_000_000);
+            assert!(emu.ready_for_runtime(), "subsystem_mode {subsystem_mode}");
+        }
     }
 
     #[test]
