@@ -798,6 +798,76 @@ impl McuEmulator {
         ))
     }
 
+    /// Whether the MCU runtime has started and takes commands on the MCU
+    /// mailbox (the FIRMWARE_MAILBOX_READY boot milestone).
+    pub fn mcu_mailbox_ready(&mut self) -> bool {
+        use mcu_hw_model::McuHwModel;
+        const FIRMWARE_MAILBOX_READY: u16 = 1 << 9;
+        u16::from(self.model.mci_boot_milestones()) & FIRMWARE_MAILBOX_READY != 0
+    }
+
+    /// Start a command on the MCU mailbox (MCI mailbox 0), which the MCU
+    /// runtime answers. `request` starts with its checksum. Call `step` until
+    /// `mcu_mailbox_busy()` is false, then `mcu_mailbox_finish`. If the MCU
+    /// halts (`mcu_exit_status`), the command stays busy.
+    ///
+    /// Fails, without touching the mailbox, if the runtime does not take
+    /// commands yet, if the previous command was not finished, or if the
+    /// request does not fit in the mailbox (2 MiB). Steps the emulator while
+    /// the mailbox is locked, and fails after 40M cycles.
+    pub fn mcu_mailbox_start(&mut self, cmd: u32, request: &[u8]) -> Result<(), JsValue> {
+        use mcu_hw_model::McuHwModel;
+        const MAILBOX_SIZE: usize = 2 * 1024 * 1024;
+        if !self.mcu_mailbox_ready() {
+            return Err(JsValue::from_str(
+                "MCU mailbox error: the MCU runtime does not take commands yet",
+            ));
+        }
+        if self.mcu_mailbox_in_use() {
+            return Err(JsValue::from_str(
+                "MCU mailbox error: the previous command has not finished",
+            ));
+        }
+        if request.len() > MAILBOX_SIZE {
+            return Err(JsValue::from_str(
+                "MCU mailbox error: the request is larger than the mailbox",
+            ));
+        }
+        self.model
+            .start_mailbox_execute(cmd, request)
+            .map_err(|e| JsValue::from_str(&format!("MCU mailbox error: {e}")))
+    }
+
+    /// Whether the command started by `mcu_mailbox_start` is still executing.
+    /// False if there is none.
+    pub fn mcu_mailbox_busy(&mut self) -> bool {
+        use mcu_hw_model::McuHwModel;
+        // The status also reads as busy while no command is executing.
+        self.mcu_mailbox_in_use() && self.model.cmd_status().cmd_busy()
+    }
+
+    /// Finish the command started by `mcu_mailbox_start`: return its response
+    /// and release the mailbox, also if the MCU reported a failure. The MCU
+    /// gives no reason for one. Fails if no command was started or it is still
+    /// executing; the latter can be finished later.
+    pub fn mcu_mailbox_finish(&mut self) -> Result<Option<Vec<u8>>, JsValue> {
+        use mcu_hw_model::McuHwModel;
+        if !self.mcu_mailbox_in_use() || self.mcu_mailbox_busy() {
+            return Err(JsValue::from_str("MCU mailbox error: no finished command"));
+        }
+        self.model
+            .finish_mailbox_execute()
+            .map_err(|e| JsValue::from_str(&format!("MCU mailbox error: {e}")))
+    }
+
+    /// Whether a command started on the MCU mailbox has not been finished.
+    fn mcu_mailbox_in_use(&mut self) -> bool {
+        use mcu_hw_model::{McuHwModel, McuManager};
+        self.model
+            .mcu_manager()
+            .with_mbox0(|mbox| mbox.mbox_execute().read().execute())
+    }
+
     /// Set the production debug unlock request bit in ss_dbg_service_reg_req.
     pub fn set_prod_dbg_unlock_req(&mut self, val: bool) {
         use mcu_hw_model::McuHwModel;

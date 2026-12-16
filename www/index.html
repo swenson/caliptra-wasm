@@ -514,6 +514,31 @@
         <div id="mbox-downloads" class="downloads"></div>
       </section>
 
+      <section class="card" id="mcu-mbox-card" aria-labelledby="mcu-mbox-title" hidden>
+        <h2 id="mcu-mbox-title">MCU mailbox</h2>
+        <p class="note">Commands for the MCU runtime, sent through MCI mailbox 0. It answers some itself and passes the others on to Caliptra.</p>
+        <div class="toolbar" style="margin-bottom: 14px">
+          <div style="flex: 1; min-width: 240px">
+            <select id="mcu-mbox-cmd" aria-label="MCU mailbox command"></select>
+          </div>
+          <button type="button" id="btn-mcu-mbox-send" class="primary" disabled>Send</button>
+        </div>
+        <div class="field">
+          <span class="label" id="mcu-mbox-input-mode-label">Input</span>
+          <div class="inline-options" role="radiogroup" aria-labelledby="mcu-mbox-input-mode-label">
+            <label><input type="radio" name="mcu-mbox-input-mode" value="form" checked> Form</label>
+            <label><input type="radio" name="mcu-mbox-input-mode" value="raw"> Raw hex</label>
+          </div>
+        </div>
+        <div id="mcu-mbox-form-fields"></div>
+        <div class="field" id="mcu-mbox-raw-input" hidden>
+          <label for="mcu-mbox-payload">Request payload (hex)</label>
+          <textarea id="mcu-mbox-payload" rows="3" placeholder="Payload bytes after the checksum, e.g. 01020304" spellcheck="false"></textarea>
+        </div>
+        <div class="label" style="margin: 16px 0 6px">Response</div>
+        <div id="mcu-mbox-response" class="console response" data-empty="Send a command to see its response."></div>
+      </section>
+
       <section class="card" id="provisioning" aria-labelledby="provision-title">
         <div class="card-head">
           <h2 id="provision-title">Provisioning</h2>

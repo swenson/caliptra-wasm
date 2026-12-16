@@ -19,6 +19,7 @@ import {
   ROM_ONLY_COMMANDS,
   romCommands,
 } from "./mailbox-commands.js";
+import { MCU_COMMAND_GROUPS, MCU_COMMANDS, mcuFieldsFor, packMcuPayload } from "./mcu-mailbox-commands.js";
 
 let init, CaliptraEmulator, McuEmulator, fwPkHashes, csrHmacKey;
 let RELEASES = { default: "2.1", releases: ["2.1"] };
@@ -85,6 +86,12 @@ const mboxShaInput = document.getElementById("mbox-sha-input");
 const mboxPayload = document.getElementById("mbox-payload");
 const mboxFormFields = document.getElementById("mbox-form-fields");
 const mboxRawInput = document.getElementById("mbox-raw-input");
+const mcuMboxCmdSelect = document.getElementById("mcu-mbox-cmd");
+const btnMcuMboxSend = document.getElementById("btn-mcu-mbox-send");
+const mcuMboxFormFields = document.getElementById("mcu-mbox-form-fields");
+const mcuMboxRawInput = document.getElementById("mcu-mbox-raw-input");
+const mcuMboxPayload = document.getElementById("mcu-mbox-payload");
+const mcuMboxResponse = document.getElementById("mcu-mbox-response");
 const fuseRegisters = document.getElementById("fuse-registers");
 const otpPanel = document.getElementById("otp-panel");
 const otpMemory = document.getElementById("otp-memory");
@@ -412,7 +419,9 @@ function updateInputSection(cmdKey, mode) {
   if (mode === "form") {
     mboxRawInput.style.display = "none";
     mboxFormFields.style.display = "block";
-    renderFormFields(cmdKey);
+    renderFormFields(mboxFormFields, fieldsFor(RELEASE, cmdKey), COMMAND_INFO[cmdKey]?.rawImage
+      ? "This command takes a firmware image. Switch to Raw hex to enter it."
+      : undefined);
   } else {
     mboxFormFields.style.display = "none";
     mboxRawInput.style.display = "block";
@@ -430,16 +439,13 @@ function updateInputSection(cmdKey, mode) {
   }
 }
 
-function renderFormFields(cmdKey) {
-  const fields = fieldsFor(RELEASE, cmdKey);
-  mboxFormFields.innerHTML = "";
+function renderFormFields(container, fields, emptyText = "This command has no parameters.") {
+  container.innerHTML = "";
   if (fields.length === 0) {
     const msg = document.createElement("p");
     msg.className = "note";
-    msg.textContent = COMMAND_INFO[cmdKey]?.rawImage
-      ? "This command takes a firmware image. Switch to Raw hex to enter it."
-      : "This command has no parameters.";
-    mboxFormFields.appendChild(msg);
+    msg.textContent = emptyText;
+    container.appendChild(msg);
     return;
   }
   for (const field of fields) {
@@ -489,14 +495,14 @@ function renderFormFields(cmdKey) {
     input.dataset.fieldName = field.name;
 
     row.appendChild(input);
-    mboxFormFields.appendChild(row);
+    container.appendChild(row);
   }
 }
 
-// The text entered in each field of the form.
-function formValues() {
+// The text entered in each field of a form.
+function formValues(container) {
   const values = {};
-  for (const el of mboxFormFields.querySelectorAll("[data-field-name]")) {
+  for (const el of container.querySelectorAll("[data-field-name]")) {
     values[el.dataset.fieldName] = el.value;
   }
   return values;
@@ -518,6 +524,7 @@ function updateModeVisibility() {
   // The MCU ROM loads Caliptra's firmware in MCU mode.
   stopInRomInput.closest(".check").hidden = isMcu;
   manufUnlockInput.closest(".check").hidden = isMcu || !releaseFeatures.subsystem;
+  document.getElementById("mcu-mbox-card").hidden = !isMcu;
   // OTP panels only visible in MCU mode
   otpPanel.hidden = !isMcu;
   otpLogPanel.hidden = !isMcu;
@@ -568,6 +575,31 @@ document.querySelectorAll('input[name="mbox-input-mode"]').forEach(radio => {
     updateInputSection(val, radio.value);
   });
 });
+
+// The MCU mailbox's command menu and form.
+for (const [label, commands] of Object.entries(MCU_COMMAND_GROUPS)) {
+  const group = document.createElement("optgroup");
+  group.label = label;
+  for (const [cmdKey, { id }] of Object.entries(commands)) {
+    group.append(new Option(`${cmdKey} (0x${id.toString(16).toUpperCase().padStart(8, "0")})`, cmdKey));
+  }
+  mcuMboxCmdSelect.append(group);
+}
+
+const mcuInputIsRaw = () => document.querySelector('input[name="mcu-mbox-input-mode"]:checked').value === "raw";
+
+function updateMcuInput() {
+  const raw = mcuInputIsRaw();
+  mcuMboxFormFields.hidden = raw;
+  mcuMboxRawInput.hidden = !raw;
+  mcuMboxPayload.value = "";
+  renderFormFields(mcuMboxFormFields, mcuFieldsFor(RELEASE, mcuMboxCmdSelect.value));
+}
+mcuMboxCmdSelect.addEventListener("change", updateMcuInput);
+for (const radio of document.querySelectorAll('input[name="mcu-mbox-input-mode"]')) {
+  radio.addEventListener("change", updateMcuInput);
+}
+updateMcuInput();
 
 // State
 let emulator = null;
@@ -938,7 +970,7 @@ function createEmulator() {
     }
 
     statsEl.textContent = "";
-    btnMboxSend.disabled = false;
+    setSendDisabled(false);
     updateLoadButton();
     updateFuseDisplay();
     if (emuModeSelect.value === "mcu") {
@@ -1192,6 +1224,7 @@ btnReset.addEventListener("click", () => {
   uartOutput.textContent = "";
   logOutput.textContent = "";
   mboxResponse.textContent = "";
+  mcuMboxResponse.textContent = "";
   statsEl.textContent = "";
   fuseRegisters.textContent = "Start the emulator to read the fuse registers.";
   otpMemory.textContent = "Start the emulator in subsystem mode to see OTP memory.";
@@ -1204,7 +1237,7 @@ btnReset.addEventListener("click", () => {
   btnRun.disabled = false;
   btnStop.disabled = true;
   setStepButtonsDisabled(true);
-  btnMboxSend.disabled = true;
+  setSendDisabled(true);
   setBootInputsDisabled(false);
   updateLoadButton();
   provisioning?.emulatorReset();
@@ -1739,6 +1772,11 @@ function formatRawResponse(respBuf) {
 
 // --- Mailbox Send handler ---
 
+function setSendDisabled(disabled) {
+  btnMboxSend.disabled = disabled;
+  btnMcuMboxSend.disabled = disabled;
+}
+
 // Throws if Caliptra is at a stage that does not take the command. The ROM
 // stops with a fatal error on a command it does not take.
 function checkStage(cmdId) {
@@ -1784,26 +1822,31 @@ async function sendMailbox(cmdId, reqData, onProgress) {
     return resp == null ? null : new Uint8Array(resp);
   }
   emulator.mailbox_start(cmdId, reqData);
-  const start = Number(emulator.total_steps());
-  const STEPS = 200_000;
-  const LIMIT = 400_000_000;
-  while (emulator.mailbox_busy()) {
-    const cycles = Number(emulator.total_steps()) - start;
-    if (cycles > LIMIT) throw new Error(`no response after ${LIMIT.toLocaleString()} cycles`);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    emulator.step(STEPS);
-    drainOutput();
-    if (onProgress) onProgress(cycles + STEPS);
-  }
+  await stepWhile(() => emulator.mailbox_busy(), onProgress);
   let resp;
   try {
     resp = emulator.mailbox_finish();
   } finally {
     // The firmware finishes some commands after the response is read.
-    emulator.step(STEPS);
+    emulator.step(STEPS_PER_POLL);
     if (stage === "unlock") stage = "rom";
   }
   return resp == null ? null : new Uint8Array(resp);
+}
+
+// Step the emulator from animation frames while busy() is true.
+const STEPS_PER_POLL = 200_000;
+async function stepWhile(busy, onProgress) {
+  const start = Number(emulator.total_steps());
+  const LIMIT = 400_000_000;
+  while (busy()) {
+    const cycles = Number(emulator.total_steps()) - start;
+    if (cycles > LIMIT) throw new Error(`no response after ${LIMIT.toLocaleString()} cycles`);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    emulator.step(STEPS_PER_POLL);
+    drainOutput();
+    onProgress?.(cycles + STEPS_PER_POLL);
+  }
 }
 
 function drainOutput() {
@@ -1823,7 +1866,7 @@ async function withRunLoopPaused(fn) {
     }
   }
   mailboxBusy = true;
-  btnMboxSend.disabled = true;
+  setSendDisabled(true);
   updateLoadButton();
   setStepButtonsDisabled(true);
   provisioning?.updateButtons();
@@ -1831,7 +1874,7 @@ async function withRunLoopPaused(fn) {
     return await fn();
   } finally {
     mailboxBusy = false;
-    btnMboxSend.disabled = !emulator;
+    setSendDisabled(!emulator);
     updateLoadButton();
     provisioning?.updateButtons();
     updateFuseDisplay();
@@ -1886,7 +1929,7 @@ btnMboxSend.addEventListener("click", () => {
         reqData = cmd.rawImage ? payload : makeChecksummedRequest(id, payload);
       } else {
         const fields = fieldsFor(RELEASE, cmdKey);
-        const values = formValues();
+        const values = formValues(mboxFormFields);
         reqData = makeChecksummedRequest(id, packFields(fields, values));
         for (const field of fields) {
           if (field.type !== "sha-acc") continue;
@@ -1934,6 +1977,51 @@ btnMboxSend.addEventListener("click", () => {
           "under Boot options (Caliptra only mode).\n";
       }
     }
+  });
+});
+
+// Why the MCU failed a command. The mailbox gives no reason, but the firmware
+// prints the error of a command that was passed on to Caliptra.
+function mcuFailureReason(uart) {
+  if (uart.includes("Unable to lock mailbox")) return "Caliptra's mailbox is in use. Try again later.\n";
+  const code = uart.match(/MailboxCmdFailed\((\d+)\)|Mailbox cmd failed: (0x[0-9a-f]+)/);
+  return code ? formatErrorEntry("caliptra", "Caliptra error", Number(code[1] ?? code[2])) + "\n" : "";
+}
+
+// stepWhile for the MCU, which answers nothing once it has halted.
+const stepMcuWhile = (busy, onProgress) => stepWhile(() => {
+  if (emulator.mcu_exit_status() !== undefined) throw new Error("the MCU has halted");
+  return busy();
+}, onProgress);
+
+btnMcuMboxSend.addEventListener("click", () => {
+  if (!emulator || mailboxBusy) return;
+  const cmdKey = mcuMboxCmdSelect.value;
+  const { id } = MCU_COMMANDS[cmdKey];
+  let output = `Sending ${cmdKey} (0x${id.toString(16).padStart(8, "0")})...\n\n`;
+  withRunLoopPaused(async () => {
+    let uartStart = uartOutput.textContent.length;
+    try {
+      const request = makeChecksummedRequest(id, mcuInputIsRaw()
+        ? parseHex(mcuMboxPayload.value)
+        : packMcuPayload(RELEASE, cmdKey, formValues(mcuMboxFormFields)));
+      output += formatRawRequest(request) + "\n";
+      mcuMboxResponse.textContent = output + "Waiting for the MCU runtime…\n";
+      await stepMcuWhile(() => !emulator.mcu_mailbox_ready());
+      if (cmdKey.startsWith("MC_PROD_DEBUG_UNLOCK")) emulator.set_prod_dbg_unlock_req(true);
+
+      uartStart = uartOutput.textContent.length;
+      emulator.mcu_mailbox_start(id, request);
+      await stepMcuWhile(() => emulator.mcu_mailbox_busy(), (cycles) => {
+        mcuMboxResponse.textContent = output + `Running… ${cycles.toLocaleString()} cycles\n`;
+      });
+      const resp = emulator.mcu_mailbox_finish();
+      output += formatRawResponse(resp);
+      if (cmdKey === "MC_FIRMWARE_VERSION") output += `  version: ${new TextDecoder().decode(sizedData(resp))}\n`;
+    } catch (err) {
+      output += `Error: ${err.message ?? err}\n${mcuFailureReason(uartOutput.textContent.slice(uartStart))}`;
+    }
+    mcuMboxResponse.textContent = output;
   });
 });
 

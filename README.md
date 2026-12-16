@@ -63,6 +63,15 @@ is also where two flows start:
   load the firmware, then send `OCP_LOCK_INITIALIZE_MEK_SECRET`. The MEK
   commands work after that.
 
+In Caliptra + MCU mode the **MCU mailbox** panel sends commands to the MCU
+runtime through MCI mailbox 0. The MCU answers some itself (versions,
+certificate chains, attestation evidence) and passes the cryptographic ones on
+to Caliptra. It reports a failure without a reason, so the panel shows the
+Caliptra error that the firmware printed to the UART, if any. The menu has the
+commands that the default MCU runtime takes. Of the authorized commands, the
+form covers the challenge; the others need a signature and go in as **Raw
+hex**.
+
 Upstream has not released 2.2: its ROM is at release candidate 1 and its
 firmware is a development build. The menu marks it "(pre-release)", and the
 page opens the newest release that is not a pre-release.
@@ -237,7 +246,8 @@ directory with its own pins:
   page's Provisioning section). The PK hash calculator and the Debug unlock
   page use the same module for SHA-2 and P-384, because the browser's own
   WebCrypto exists only on `localhost` and HTTPS origins.
-- `www/mailbox-commands.js`: the mailbox command IDs and request forms.
+- `www/mailbox-commands.js`: the mailbox command IDs and request forms, and
+  `www/mcu-mailbox-commands.js`, those of the MCU mailbox.
 - `www/`: the shared pages, plus `www/v<release>/` with each release's WASM
   module and default images, and `www/versions.json` listing what was built.
   The site icon's source is `www/favicon.svg`; after editing it, run
@@ -267,8 +277,9 @@ cd www && python3 -m http.server 8080
 For each 2.x release, `build-wasm.sh` builds the WASM module, the MCU ROM and
 runtime, the default Caliptra ROM/FW images, a matching SoC manifest,
 `defaults.json`, `build-info.json`, `error-codes.json`,
-`mailbox-commands.json` and `mailbox-layouts.json` (each command's request
-layout, for the tests) into `www/v<release>/`. For 1.0 and 1.1 it builds
+`mailbox-commands.json`, and `mailbox-layouts.json` and
+`mcu-mailbox-layouts.json` (each command's request layout, for the tests) into
+`www/v<release>/`. For 1.0 and 1.1 it builds
 the WASM module, downloads and verifies the releases in `firmware.json` (kept in
 `~/.cache/caliptra-wasm/releases`) and writes the same tables. It then builds
 the test CA into `www/ca/` and finishes by writing `www/versions.json`.
@@ -306,7 +317,8 @@ before sending changes. After `./build-wasm.sh`:
 
 # The emulator page's mailbox commands: the menu has every command each
 # release's firmware defines, each form matches the firmware's request struct,
-# and a few commands work on the default firmware and in the ROM. Runs in Node.
+# and a few commands work on the default firmware, in the ROM and through the MCU
+# mailbox. Runs in Node.
 # After moving a pin, a failure here lists the forms to add or change; run it
 # once with --rom-sweep, which also looks for commands the ROM has gained.
 node tests/mailbox-commands-test.mjs   # or --release 2.1, --layouts-only

@@ -175,27 +175,28 @@ async function pickReleases(bidi, context, picks) {
 }
 
 // Pick a command in the Mailbox panel, fill in its form (or the raw payload),
-// press Send and wait for a response that matches `done`.
-async function sendFromPanel(bidi, context, name, cmd, { values = {}, raw = null, done }) {
+// press Send and wait for a response that matches `done`. `panel` is the prefix
+// of the panel's element IDs: "mbox", or "mcu-mbox" for the MCU mailbox.
+async function sendFromPanel(bidi, context, name, cmd, { panel = "mbox", values = {}, raw = null, done }) {
   await bidi.eval(context, `(() => {
-    const mode = document.querySelector('input[name="mbox-input-mode"][value="${raw === null ? "form" : "raw"}"]');
+    const mode = document.querySelector('input[name="${panel}-input-mode"][value="${raw === null ? "form" : "raw"}"]');
     mode.checked = true;
     mode.dispatchEvent(new Event("change", { bubbles: true }));
-    const sel = document.getElementById("mbox-cmd");
+    const sel = document.getElementById("${panel}-cmd");
     sel.value = ${JSON.stringify(cmd)};
     sel.dispatchEvent(new Event("change", { bubbles: true }));
     if (sel.selectedOptions[0].disabled) throw new Error(sel.value + " is disabled");
     for (const [field, value] of Object.entries(${JSON.stringify(values)})) {
-      document.querySelector('#mbox-form-fields [data-field-name="' + field + '"]').value = value;
+      document.querySelector('#${panel}-form-fields [data-field-name="' + field + '"]').value = value;
     }
-    if (${raw !== null}) document.getElementById("mbox-payload").value = ${JSON.stringify(raw ?? "")};
-    document.getElementById("btn-mbox-send").click();
+    if (${raw !== null}) document.getElementById("${panel}-payload").value = ${JSON.stringify(raw ?? "")};
+    document.getElementById("btn-${panel}-send").click();
     return true;
   })()`);
   let out = "";
   for (let i = 0; i < 60; i++) {
     await sleep(500);
-    out = await bidi.eval(context, `document.getElementById("mbox-response").textContent`);
+    out = await bidi.eval(context, `document.getElementById("${panel}-response").textContent`);
     if (done.test(out)) {
       console.log(`  mailbox ${cmd} ok`);
       return;
@@ -218,6 +219,15 @@ async function checkMailboxPanel(bidi, context, name, release) {
     await send("CM_IMPORT", { values: { input: "00".repeat(65) }, done: /Error: input is 65 bytes; this command takes at most 64/ });
     await send("FIRMWARE_VERIFY", { raw: "00".repeat(64), done: /Request: firmware image \(64 bytes\)[^]*(Response|Error: Mailbox error)/ });
   }
+}
+
+// Use the MCU mailbox panel: a form, a raw request, and a command that Caliptra
+// rejects.
+async function checkMcuMailboxPanel(bidi, context, name) {
+  const send = (cmd, opts) => sendFromPanel(bidi, context, name, cmd, { panel: "mcu-mbox", ...opts });
+  await send("MC_FIRMWARE_VERSION", { values: { index: "1" }, done: /version: \d+\.\d+\.\d+/ });
+  await send("MC_AUTHORIZED_COMMAND", { raw: "4343414d", done: /Response \(60 bytes\)/ });
+  await send("MC_DELETE", { done: /Error: MCU mailbox error[^]*RUNTIME_DRIVER_AES_INVALID_TAG/ });
 }
 
 // On releases with the PQ.DevID card enabled (1.x runtime 1.3+), provision
@@ -441,6 +451,7 @@ async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, out
     // the MCU (caught above via the status and UART checks).
     if (bootedAt !== null && elapsed - bootedAt >= settleSecs) {
       await checkMailboxPanel(bidi, context, name, release);
+      if (mode === "mcu") await checkMcuMailboxPanel(bidi, context, name);
       if (mode === "caliptra" && !picks) await checkPqDevId(bidi, context, name);
       await save();
       if (mode === "mcu") await checkErrorDecoder(bidi, context, name, release);

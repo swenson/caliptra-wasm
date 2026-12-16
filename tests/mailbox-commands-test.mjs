@@ -1,15 +1,17 @@
 // Licensed under the Apache-2.0 license
 //
-// Checks the emulator page's mailbox commands (www/mailbox-commands.js)
-// against every release in www/:
+// Checks the emulator page's mailbox commands (www/mailbox-commands.js, and
+// www/mcu-mailbox-commands.js for the MCU mailbox) against every release in
+// www/:
 //
 //   * the command menu offers every command the release's firmware defines;
 //   * each request form has the size and field offsets of the firmware's
-//     request struct (www/v<release>/mailbox-layouts.json, which
-//     tools/build-mailbox-layouts.py writes);
+//     request struct (www/v<release>/mailbox-layouts.json and
+//     mcu-mailbox-layouts.json, which tools/build-mailbox-layouts.py writes);
 //   * requests packed by the forms work on the release's default firmware;
 //   * the commands listed as the ROM's are the ones its ROM takes, and the
-//     flows that start in the ROM work (manufacturing debug unlock, OCP LOCK).
+//     flows that start in the ROM work (manufacturing debug unlock, OCP LOCK);
+//   * the default MCU runtime answers the commands on the MCU mailbox.
 //
 // Usage: node tests/mailbox-commands-test.mjs [--release R]... [--layouts-only] [--rom-sweep]
 //
@@ -27,6 +29,7 @@ import {
   COMMAND_INFO, fieldSize, fieldsFor, makeChecksummedRequest, packFields, resolveIn,
   romCommands, ROM_ONLY_COMMANDS,
 } from "../www/mailbox-commands.js";
+import { MCU_COMMANDS, mcuFieldsFor, packMcuPayload } from "../www/mcu-mailbox-commands.js";
 
 const WWW = resolve(dirname(fileURLToPath(import.meta.url)), "..", "www");
 const readJson = (...p) => JSON.parse(readFileSync(join(WWW, ...p), "utf8"));
@@ -39,6 +42,17 @@ const NO_STRUCT = new Set([
   "GET_IDEV_ECC384_INFO", "GET_IDEV_INFO", "GET_IDEV_MLDSA87_INFO", "GET_MCU_FW_SIZE", "GET_PCR_LOG",
   "RI_DOWNLOAD_ENCRYPTED_FIRMWARE", "RI_DOWNLOAD_FIRMWARE", "SELF_TEST_GET_RESULTS", "SELF_TEST_START",
   "SHUTDOWN", "VERSION",
+]);
+
+// MCU requests that the MCU mailbox menu leaves out.
+const MCU_NOT_IN_MENU = new Set([
+  // Sent inside MC_AUTHORIZED_COMMAND, with a signature.
+  "MC_AUTH_SET_CERT_CHAIN", "MC_FE_PROG", "MC_FUSE_INCREASE_MIN_SVN", "MC_FUSE_LOCK_PARTITION", "MC_FUSE_READ",
+  "MC_FUSE_REVOKE_VENDOR_PK_HASH", "MC_FUSE_REVOKE_VENDOR_PUB_KEY", "MC_FUSE_WRITE", "MC_GET_AUTH_CMD_CHALLENGE",
+  "MC_PROVISION_OWNER_PK_HASH", "MC_PROVISION_VENDOR_PK_HASH",
+  // Not built into the default MCU runtime.
+  "MC_DEVICE_OWNERSHIP_TRANSFER", "MC_DPE_SIGNER_CONTEXT_CERT", "MC_DPE_SIGNER_CONTEXT_SIGN",
+  "MC_EXPORT_ATTESTED_CSR", "MC_FIPS_PERIODIC_ENABLE", "MC_FIPS_PERIODIC_STATUS", "MC_HEK_STATUS", "MC_OCP_LOCK",
 ]);
 
 const idsByName = (idToName) =>
@@ -107,6 +121,30 @@ function checkLayouts(release) {
   }
   if (problems.length) throw new Error(`${release} mailbox commands:\n  ${problems.join("\n  ")}`);
   console.log(`${release}: ${covered.size} commands, ${compared} request forms match the firmware`);
+}
+
+function checkMcuLayouts(release) {
+  const layouts = readJson(`v${release}`, "mcu-mailbox-layouts.json");
+  const problems = [];
+  for (const cmdKey of Object.keys(MCU_COMMANDS)) {
+    if (cmdKey === "MC_AUTHORIZED_COMMAND") continue; // an envelope, without a struct
+    const layout = layouts[cmdKey];
+    if (!layout) {
+      problems.push(`${cmdKey} is in the menu, but the release lacks it`);
+      continue;
+    }
+    if (layout.id !== MCU_COMMANDS[cmdKey].id) problems.push(`${cmdKey} has the wrong ID`);
+    let fields = mcuFieldsFor(release, cmdKey);
+    if (MCU_COMMANDS[cmdKey].wrapped) {
+      fields = [{ name: "hdr.chksum", type: "u32" }, ...fields].map((f) => ({ ...f, name: `token.${f.name}` }));
+    }
+    for (const p of compareLayout(fields, layout)) problems.push(`${cmdKey}: ${p}`);
+  }
+  for (const name of Object.keys(layouts)) {
+    if (!(name in MCU_COMMANDS) && !MCU_NOT_IN_MENU.has(name)) problems.push(`${name} is not in the menu`);
+  }
+  if (problems.length) throw new Error(`${release} MCU mailbox commands:\n  ${problems.join("\n  ")}`);
+  console.log(`${release}: ${Object.keys(MCU_COMMANDS).length} MCU mailbox commands match the firmware`);
 }
 
 function checkMenu() {
@@ -336,6 +374,80 @@ async function check2x(release) {
   }
 }
 
+// Boot the default firmware in MCU mode and use the MCU mailbox.
+async function checkMcuMailbox(release) {
+  const dir = join(WWW, `v${release}`);
+  const file = (n) => new Uint8Array(readFileSync(join(dir, n)));
+  const mod = await import(pathToFileURL(join(dir, "caliptra_wasm_demo.js")));
+  mod.initSync({ module: file("caliptra_wasm_demo_bg.wasm") });
+  const emu = new mod.McuEmulator(
+    file("default-rom.bin"), file("default-fw.bin"), file("default-soc-manifest.bin"),
+    file("default-mcu-rom.bin"), file("default-mcu-runtime.bin"), false, "");
+  const stepUntil = (done, what) => {
+    const limit = Number(emu.total_steps()) + 400_000_000;
+    while (!done()) {
+      if (Number(emu.total_steps()) > limit) throw new Error(`${release}: timed out waiting for ${what}`);
+      emu.step(50_000);
+    }
+  };
+  const start = (cmdKey, values = {}) => {
+    const fields = mcuFieldsFor(release, cmdKey);
+    const filled = Object.fromEntries(fields.map((f) => [f.name, f.options ? f.options[0].value : f.default ?? ""]));
+    const { id } = MCU_COMMANDS[cmdKey];
+    emu.mcu_mailbox_start(id, makeChecksummedRequest(id, packMcuPayload(release, cmdKey, { ...filled, ...values })));
+  };
+  const finish = (cmdKey) => {
+    stepUntil(() => !emu.mcu_mailbox_busy(), cmdKey);
+    const resp = emu.mcu_mailbox_finish();
+    return resp && new Uint8Array(resp);
+  };
+  const send = (cmdKey, values) => {
+    start(cmdKey, values);
+    return finish(cmdKey);
+  };
+  const error = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      return String(e);
+    }
+    return "";
+  };
+  const text = (resp) => Buffer.from(resp.slice(12)).toString("latin1");
+
+  expect(error(() => start("MC_FIRMWARE_VERSION")).includes("does not take commands yet"),
+    "a command before the MCU runtime is up is refused");
+  stepUntil(() => emu.mcu_mailbox_ready(), "the MCU mailbox");
+  expect(!emu.mcu_mailbox_busy() && error(() => emu.mcu_mailbox_finish()).includes("no finished command"),
+    "the mailbox is idle before the first command");
+  start("MC_FIRMWARE_VERSION", { index: 1 });
+  expect(error(() => start("MC_FIRMWARE_VERSION")).includes("has not finished"), "a second command is refused");
+  expect(/^\d+\.\d+\.\d+$/.test(text(finish("MC_FIRMWARE_VERSION"))), "MC_FIRMWARE_VERSION after a refused command");
+
+  // Every command whose defaults make a valid request.
+  for (const cmdKey of [
+    "MC_DEVICE_CAPABILITIES", "MC_GET_LOG", "MC_CLEAR_LOG", "MC_FE_STATUS", "MC_VENDOR_PK_HASH_STATUS",
+    "MC_GET_DPE_CERTIFICATE_CHAIN", "MC_GET_CERT_CHAIN_INFO", "MC_GET_CERT_CHAIN", "MC_GET_ATTESTATION",
+    "MC_CM_STATUS", "MC_SHA_INIT", "MC_RANDOM_GENERATE", "MC_ECDH_GENERATE", "MC_AUTHORIZED_COMMAND",
+  ]) {
+    const resp = send(cmdKey);
+    expect(resp?.length >= 8, `${cmdKey} (${resp?.length} bytes)`);
+  }
+  const cmk = hex(send("MC_IMPORT", { key_usage: 2, input_size: 32, input: "07".repeat(32) }).slice(8, 136));
+  const enc = send("MC_AES_ENCRYPT_INIT", { cmk, mode: 1, plaintext_size: 16, plaintext: "41".repeat(16) });
+  const dec = send("MC_AES_DECRYPT_INIT", {
+    cmk, mode: 1, iv: hex(enc.slice(164, 180)), ciphertext_size: 16, ciphertext: hex(enc.slice(184, 200)),
+  });
+  expect(hex(dec).endsWith("41".repeat(16)), "AES-CBC round trip through the MCU");
+  expect(error(() => send("MC_ECDSA384_SIG_VERIFY")).includes("MCU mailbox error"), "a failed command reports an error");
+  expect(send("MC_CM_STATUS").length > 8, "commands work after a failure");
+  const eat = send("MC_GET_ATTESTATION", { evidence_format: 1 }).slice(16);
+  expect(hex(eat).startsWith("d9d9f7"), `MC_GET_ATTESTATION returns an OCP EAT (${eat.length} bytes of CBOR)`);
+  // Caliptra runs the self test after the command returns.
+  send("MC_FIPS_SELF_TEST_START");
+  stepUntil(() => !error(() => send("MC_FIPS_SELF_TEST_GET_RESULTS")), "the self test");
+}
+
 async function check1x(release) {
   const e = await Emulator.boot(release);
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384" });
@@ -373,7 +485,10 @@ for (let i = 0; i < args.length; i++) {
 if (releases.length === 0) releases = readJson("versions.json").releases;
 
 checkMenu();
-for (const release of releases) checkLayouts(release);
+for (const release of releases) {
+  checkLayouts(release);
+  if (!release.startsWith("1.")) checkMcuLayouts(release);
+}
 if (!layoutsOnly) {
   for (const release of releases) {
     console.log(`${release}: sending commands to the default firmware`);
@@ -381,7 +496,10 @@ if (!layoutsOnly) {
     console.log(`${release}: sending commands to the ROM`);
     await checkRomCommands(release, romSweep);
     await checkLateLoad(release);
-    if (!release.startsWith("1.")) await checkRomFlows2x(release);
+    if (release.startsWith("1.")) continue;
+    await checkRomFlows2x(release);
+    console.log(`${release}: sending commands to the MCU`);
+    await checkMcuMailbox(release);
   }
 }
 console.log("Mailbox commands ok.");
