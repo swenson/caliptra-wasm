@@ -38,10 +38,12 @@ jobs:
 
       - name: Install wasm-pack
         # Use the prebuilt binary rather than `cargo install`; it is much
-        # faster to install.
+        # faster to install. Pin the version: for "latest" the action asks the
+        # GitHub API, and installs 0.9.1 if that fails. 0.9.1's wasm-opt cannot
+        # read our modules.
         uses: jetli/wasm-pack-action@v0.4.0
         with:
-          version: latest
+          version: v0.15.1
 
       - name: Cache cargo registry and git
         uses: actions/cache@v4
