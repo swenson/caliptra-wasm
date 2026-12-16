@@ -479,7 +479,7 @@ mod tests {
     fn test_idevid_provisioning() {
         use crate::provisioning_tests::{run_idevid_flow, ECC384};
         let rom = std::fs::read(test_asset("rom-1.2.0.bin")).expect("rom-1.2.0.bin");
-        let fw = std::fs::read(test_asset("fw-1.3.1.bin")).expect("fw-1.3.1.bin");
+        let fw = std::fs::read(test_asset("fw-1.3.2.bin")).expect("fw-1.3.2.bin");
         let mut emu = boot_to_runtime_with(&rom, fw, "manufacturing", true).unwrap();
         run_idevid_flow(&mut emu, &ECC384, true);
     }
@@ -501,7 +501,7 @@ mod tests {
     fn test_pq_devid_flow() {
         use caliptra_api::mailbox::CommandId;
         let rom = std::fs::read(test_asset("rom-1.2.0.bin")).expect("rom-1.2.0.bin");
-        let fw = std::fs::read(test_asset("fw-1.3.1.bin")).expect("fw-1.3.1.bin");
+        let fw = std::fs::read(test_asset("fw-1.3.2.bin")).expect("fw-1.3.2.bin");
         let mut emu = boot_to_runtime(&rom, fw).unwrap();
 
         let resp = mailbox(&mut emu, CommandId::SET_PQ_SEED.into(), &[0x5a; 32]);
@@ -535,7 +535,7 @@ mod tests {
         let unhex = |v: &Value| der::unhex(v.as_str().unwrap()).unwrap();
 
         let rom = std::fs::read(test_asset("rom-1.2.0.bin")).expect("rom-1.2.0.bin");
-        let fw = std::fs::read(test_asset("fw-1.3.1.bin")).expect("fw-1.3.1.bin");
+        let fw = std::fs::read(test_asset("fw-1.3.2.bin")).expect("fw-1.3.2.bin");
         let mut emu = boot_to_runtime(&rom, fw).unwrap();
         mailbox(&mut emu, CommandId::SET_PQ_SEED.into(), &[0x5a; 32]);
 

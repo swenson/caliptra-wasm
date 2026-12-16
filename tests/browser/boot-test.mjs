@@ -230,6 +230,37 @@ async function checkPqDevId(bidi, context, name) {
   }
 }
 
+// Caliptra and the MCU use some of the same error numbers for different
+// errors. Have the emulator report one of those from both, and expect the
+// error decoder to name each side's own error.
+async function checkErrorDecoder(bidi, context, name, release) {
+  const codes = JSON.parse(readFileSync(join(WWW, `v${release}`, "error-codes.json"), "utf8"));
+  const code = Object.keys(codes.mcu).find((c) => codes.caliptra[c] && codes.caliptra[c].name !== codes.mcu[c].name);
+  if (!code) throw new Error(`${name}: no error number is shared by Caliptra and the MCU`);
+  await bidi.eval(context, `(async () => {
+    const { McuEmulator } = await import("./v${release}/caliptra_wasm_demo.js");
+    const real = McuEmulator.prototype.get_error_registers;
+    McuEmulator.prototype.get_error_registers = function () {
+      return JSON.stringify({ ...JSON.parse(real.call(this)), cptra_fw_error_non_fatal: "${code}", mci_fw_error_non_fatal: "${code}" });
+    };
+    return true;
+  })()`);
+  const want = [
+    `Caliptra fw_error_non_fatal: ${code}\n  ${codes.caliptra[code].name}\n`,
+    `MCI fw_error_non_fatal: ${code}\n  ${codes.mcu[code].name}\n`,
+  ];
+  let text = "";
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    text = await bidi.eval(context, `document.getElementById("error-decoder").textContent`);
+    if (want.every((w) => text.includes(w))) {
+      console.log(`  error decoder tells Caliptra's ${code} from the MCU's`);
+      return;
+    }
+  }
+  throw new Error(`${name}: error decoder shows:\n${text}\nexpected:\n${want.join("")}`);
+}
+
 async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, outDir, pageErrors) {
   const { release, mode, picks } = run;
   const spec = MODES[mode];
@@ -346,6 +377,7 @@ async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, out
       await checkMailboxPanel(bidi, context, name);
       if (mode === "caliptra" && !picks) await checkPqDevId(bidi, context, name);
       await save();
+      if (mode === "mcu") await checkErrorDecoder(bidi, context, name, release);
       console.log(`PASS ${name}: booted in ${bootedAt.toFixed(0)}s, stayed up ${settleSecs}s — ${st.stats}`);
       if (st.decoder) console.log(`(non-fatal) error decoder:\n${st.decoder}`);
       // Stop the run loop before moving on.

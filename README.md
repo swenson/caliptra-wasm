@@ -14,7 +14,7 @@ build was made from.
 | 2.2 (pre-release) | 2.2.0 / 2.2.0 / 2.2.0 development builds, from `caliptra-2.2-dev` (built) | caliptra-mcu-sw `main-2.1`, hardware "latest" |
 | 2.1 | 2.1.3 / 2.1.5 / 2.1.5 (built) | caliptra-mcu-sw `main-2.1` |
 | 2.0 | 2.0.5 / 2.0.4 / 2.0.4 (built) | caliptra-mcu-sw `main` |
-| 1.1 hardware | ROM 1.0.2, 1.1.1 or 1.2.0; runtime 1.0.2, 1.1.0, 1.2.5 or 1.3.1 (official releases, picked on the page) | none (core only) |
+| 1.1 hardware | ROM 1.0.2, 1.1.1 or 1.2.0; runtime 1.0.2, 1.1.0, 1.2.5 or 1.3.2 (official releases, picked on the page) | none (core only) |
 | 1.0 hardware | the same releases; ROM 1.0.2 by default | none (core only) |
 
 Caliptra 1.x has no subsystem mode or MCU, so for 1.0 and 1.1 the page runs
@@ -24,7 +24,8 @@ and checks them against the hashes in caliptra-sw's README (the whole ROM, and
 the FMC and runtime digests in the bundle's manifest, recomputed from the
 image bytes). Every listed ROM boots every listed runtime on both 1.x
 emulators. The pickers note when caliptra-sw's README lists a binary for other
-hardware (e.g. ROM 1.1.1 and 1.2.0 are listed for 1.1 RTL only).
+hardware (e.g. ROM 1.1.1 and 1.2.0 are listed for 1.1 RTL only). ROM 1.2.1
+is not listed, because it only boots runtime 1.3.2 and later.
 
 With runtime 1.3, a **PQ.DevID identity** section runs the post-quantum
 (ML-DSA-87) device identity flow: provision the seed (`SET_PQ_SEED`), then
@@ -141,10 +142,6 @@ Limits the flows run into, which the page explains when they happen:
   no room for a second ML-DSA IDevID certificate. The page therefore stores an
   IDevID certificate once per boot, and verifies any later one without
   storing it.
-- In Caliptra 2.0's Caliptra + MCU mode the page reaches Caliptra as a
-  mailbox user without the privilege (PL0) that `POPULATE_IDEV_*_CERT` needs,
-  so the certificate is issued and verified but not stored. 2.1's Caliptra +
-  MCU mode stores it.
 - In Caliptra + MCU mode the MCU uses Caliptra's mailbox too, and its ROM
   stops with a fatal error if it finds the mailbox taken. Before its first
   command the page lets the MCU ROM finish booting and waits for the mailbox
@@ -162,21 +159,18 @@ hooks for the UI.
 
 | Release | Repo | Branch | Pinned at |
 | --- | --- | --- | --- |
-| 2.2 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.2-dev) | `caliptra-2.2-dev` | `f1da5f74`, 26 commits after the `rom-2.2.0rc1` tag (`9c4d5473`), with ROM and firmware changes made since the tag |
-| 2.2 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `47d6c1bd`, built for the hardware it calls "latest" |
+| 2.2 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.2-dev) | `caliptra-2.2-dev` | `f1da5f74`, 26 commits after the `rom-2.2.0rc1` tag (`9c4d5473`), with ROM and firmware changes made since the tag. `85354da4` (chipsalliance/caliptra-sw#4568) and later change the `SocManager` trait that caliptra-mcu-sw `main-2.1` implements, and do not build with it |
+| 2.2 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `a6d78d0c`, built for the hardware it calls "latest" |
 | 2.1 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw) | `main` | `7424bc51`, the last commit before chipsalliance/caliptra-sw#4418, which changes the `SocManager` trait that caliptra-mcu-sw `main-2.1` implements |
-| 2.1 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `47d6c1bd`, after the merge of chipsalliance/caliptra-mcu-sw#2412 (emulator speedups) |
-| 2.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.0) | `caliptra-2.0` | `bbe9fb27`, after the merge of chipsalliance/caliptra-sw#4501 (emulator speedups) |
-| 2.0 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw) | `main` | `eb574058`, after the merge of chipsalliance/caliptra-mcu-sw#2411 (emulator speedups; caliptra-mcu-sw's 2.0 branch) |
+| 2.1 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw/tree/main-2.1) | `main-2.1` | `a6d78d0c` |
+| 2.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-2.0) | `caliptra-2.0` | `ccd21318`, after the merge of chipsalliance/caliptra-sw#4518 (PCR quote nonce hashed in the RTL's order) |
+| 2.0 | [chipsalliance/caliptra-mcu-sw](https://github.com/chipsalliance/caliptra-mcu-sw) | `main` | `8e1f879a`, after the merge of chipsalliance/caliptra-mcu-sw#2492 (the emulated host is Caliptra's privileged mailbox user). `main` is caliptra-mcu-sw's 2.0 branch |
 | 1.1, 1.0 | [chipsalliance/caliptra-sw](https://github.com/chipsalliance/caliptra-sw/tree/caliptra-1.x) | `caliptra-1.x` | `8422248b`, after the merges of chipsalliance/caliptra-sw#4403 (default features emulate 1.1 hardware, `hw-1.0` emulates 1.0) and chipsalliance/caliptra-sw#4519 (PCR quote nonce hashed in the RTL's order) |
 
 Each release's MCU emulator uses the same caliptra-sw revision as its Caliptra
-emulator. caliptra-mcu-sw `main` depends on caliptra-sw `4a9c80c4` directly,
-by the same URL. Cargo cannot patch a source with another rev of the same URL,
-so `versions/2.0/Cargo.toml` patches every caliptra-sw crate to `bbe9fb27`
-through `https://www.github.com/chipsalliance/caliptra-sw`, the same upstream
-repository under a host name Cargo treats as a different source. The MCU
-firmware is built against `4a9c80c4`.
+emulator. caliptra-mcu-sw `main` depends on caliptra-sw directly, by URL and
+rev. `versions/2.0/Cargo.toml` uses the same rev, so Cargo resolves both to
+one copy of the crates, and the MCU firmware is built against it too.
 
 `main-2.1` takes caliptra-sw from its `core/caliptra-sw` submodule, which
 defaults to the newer Core "latest". `versions/2.1/Cargo.toml` patches those
@@ -190,9 +184,10 @@ with the submodule at the 2.1 baseline listed in `core/versions.toml`
 caliptra-mcu-sw has no 2.2 branch: `main-2.1` supports the 2.2 hardware under
 the name "latest". 2.2 builds from it with `CALIPTRA_HW_REV=latest`
 (`versions/2.2/.cargo/config.toml` and `build-wasm.sh`) and the submodule at
-the "latest" Core in `core/versions.toml` (`9c4d5473`, the `rom-2.2.0rc1`
-tag). `versions/2.2/Cargo.toml` patches the MCU emulator's caliptra-sw crates
-to the caliptra-sw rev above, as 2.1 does.
+the "latest" Core in `core/versions.toml` (`cd4e3fe2`, five commits after the
+`rom-2.2.0rc1` tag, with the same ROM and firmware sources).
+`versions/2.2/Cargo.toml` patches the MCU emulator's caliptra-sw crates to the
+caliptra-sw rev above, as 2.1 does.
 
 ## Layout
 

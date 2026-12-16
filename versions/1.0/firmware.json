@@ -88,13 +88,13 @@
   },
   {
    "id": "1.3",
-   "version": "1.3.1",
-   "tag": "rt-1.3.1",
-   "asset": "caliptra_release_v20261027_0.zip",
+   "version": "1.3.2",
+   "tag": "rom-1.2.1",
+   "asset": "caliptra_release_v20261126_0.zip",
    "file": "image-bundle.bin",
-   "fmc_sha384": "22beef5ccdb61c3c231ec5c8fe016051c1500970182524a962a7618458c7bf0edd9d1e8f63bd3e3513ef750fdd59cb1a",
-   "runtime_sha384": "d7ceff7105dbdd50e45312c72fe0444272d2cf749b689f674006919eb7e26fcfe0fbb871798715da3f4ff5a8b63aac9b",
-   "commit": "54565c255b9e4c4bf434b36e009dd427755b9b06",
+   "fmc_sha384": "57f1327753e9b01c4d108c2417e21bd5d9de726f2e5e06ce5053bed345062bcba1f66573c8fd6d0d72519527cb1bb739",
+   "runtime_sha384": "da0412599fd189aa8e96b72261276c3e4019b5db4e4a9fc37aa978f3a243d2fe136ec7e505791970993f53b8e4d6c186",
+   "commit": "d503d9e42e67e4a1acf90542561981dd51fafc26",
    "rtl": [
     "1.0",
     "1.1"

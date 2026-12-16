@@ -3,9 +3,12 @@
 """Generate www/error-codes.json from the Caliptra and MCU error source files.
 
 Parses the `(NAME, 0xHEX, "doc")` tuples from error/src/lib.rs in
-caliptra-sw and caliptra-mcu-sw. By default it finds the cargo git
-checkouts of the revisions pinned in a release's Cargo.toml
-(--manifest); build-wasm.sh passes the paths explicitly.
+caliptra-sw and caliptra-mcu-sw. The two number their errors independently
+and reuse each other's values, so the output has a table for each:
+{"caliptra": {"0x...": {"name", "desc"}}, "mcu": {...}}.
+
+By default it finds the cargo git checkouts of the revisions pinned in a
+release's Cargo.toml (--manifest); build-wasm.sh passes the paths explicitly.
 
 Usage:
     ./tools/build-error-codes.py [--manifest versions/2.1/Cargo.toml]
@@ -63,7 +66,7 @@ def find_default_paths(cargo_toml):
     return (pick("caliptra-sw-*", cap_rev), pick("caliptra-mcu-sw-*", mcu_rev))
 
 
-def extract(path, source_label):
+def extract(path):
     with open(path) as f:
         text = f.read()
     out = {}
@@ -73,7 +76,7 @@ def extract(path, source_label):
             v = int(val, 16)
         except ValueError:
             continue
-        out[f"0x{v:08x}"] = {"name": name, "desc": desc, "source": source_label}
+        out[f"0x{v:08x}"] = {"name": name, "desc": desc}
     return out
 
 
@@ -111,16 +114,15 @@ def main():
         sys.exit(1)
 
     print(f"Reading {args.caliptra_sw}")
-    cap = extract(args.caliptra_sw, "CaliptraError")
+    cap = extract(args.caliptra_sw)
     mcu = {}
     if not no_mcu:
         print(f"Reading {args.mcu_sw}")
-        mcu = extract(args.mcu_sw, "McuError")
-    combined = {**cap, **mcu}
-    print(f"Caliptra errors: {len(cap)}, MCU errors: {len(mcu)}, combined: {len(combined)}")
+        mcu = extract(args.mcu_sw)
+    print(f"Caliptra errors: {len(cap)}, MCU errors: {len(mcu)}")
 
     with open(args.output, "w") as f:
-        json.dump(combined, f, indent=1, sort_keys=True)
+        json.dump({"caliptra": cap, "mcu": mcu}, f, indent=1, sort_keys=True)
     print(f"Wrote {args.output}")
 
 

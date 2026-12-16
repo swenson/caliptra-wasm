@@ -342,9 +342,7 @@ async function testRelease(bidi, context, baseUrl, release, outDir, pageErrors) 
   for (const identity of ["idev-ecc", "idev-mldsa"]) {
     const name = `${release} mcu ${identity} tbs`;
     const st = await runFlow(bidi, context, identity, "tbs", 900);
-    // On 2.0 the page's mailbox user in this mode is not the privileged
-    // one, so Caliptra refuses to store the certificate.
-    expectProvisioned(st, name, release !== "2.0");
+    expectProvisioned(st, name);
     if (pageErrors.length) throw new Error(`${name}: JavaScript errors:\n${pageErrors.join("\n")}`);
     console.log(`PASS ${name}: ${st.steps.map((s) => s.hint).join(" | ")}`);
   }

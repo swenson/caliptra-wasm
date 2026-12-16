@@ -44,9 +44,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # MCU emulator. build-wasm.sh builds the MCU ROM/runtime from this same rev.
-mcu-hw-model = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "47d6c1bda2389583ff514eb5990233b3c89b6812", package = "caliptra-mcu-hw-model", default-features = false }
+mcu-hw-model = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "a6d78d0c97f2568b02fd04397af70eb7fa6024be", package = "caliptra-mcu-hw-model", default-features = false }
 # OTP fuse map (partition and field offsets) for this release.
-mcu-registers-generated = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "47d6c1bda2389583ff514eb5990233b3c89b6812", package = "caliptra-mcu-registers-generated" }
+mcu-registers-generated = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "a6d78d0c97f2568b02fd04397af70eb7fa6024be", package = "caliptra-mcu-registers-generated" }
 
 
 [dev-dependencies]

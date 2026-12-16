@@ -44,9 +44,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # MCU emulator. build-wasm.sh builds the MCU ROM/runtime from this same rev.
-mcu-hw-model = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "47d6c1bda2389583ff514eb5990233b3c89b6812", package = "caliptra-mcu-hw-model", default-features = false }
+mcu-hw-model = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "a6d78d0c97f2568b02fd04397af70eb7fa6024be", package = "caliptra-mcu-hw-model", default-features = false }
 # OTP fuse map (partition and field offsets) for this release.
-mcu-registers-generated = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "47d6c1bda2389583ff514eb5990233b3c89b6812", package = "caliptra-mcu-registers-generated" }
+mcu-registers-generated = { git = "https://github.com/chipsalliance/caliptra-mcu-sw", rev = "a6d78d0c97f2568b02fd04397af70eb7fa6024be", package = "caliptra-mcu-registers-generated" }
 
 
 [dev-dependencies]
@@ -63,7 +63,7 @@ caliptra-cfi-lib = { path = "../../cfi-shim" }
 # the caliptra-sw caliptra-2.2-dev rev of the dependencies above, so the MCU
 # emulator and this crate share one copy of the Caliptra crates.
 # caliptra-mcu-sw builds its MCU firmware against the Core "latest" pin in
-# its core/versions.toml (rom-2.2.0rc1), which has the same firmware sources.
+# its core/versions.toml, which is older than this rev.
 [patch."https://github.com/chipsalliance/caliptra-mcu-sw"]
 caliptra-api = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "f1da5f746847259e2c48e99162b14cafeec32b33" }
 caliptra-api-types = { git = "https://github.com/chipsalliance/caliptra-sw", rev = "f1da5f746847259e2c48e99162b14cafeec32b33" }

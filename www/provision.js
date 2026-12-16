@@ -110,7 +110,7 @@ function same(a, b) {
 ///   sendMailbox(id, request, onProgress)  -> response bytes
 ///   withRunLoopPaused(fn), drainOutput()
 ///   commandId(name), commandAvailable(name)
-///   makeChecksummedRequest(id, payload), lookupError(hex)
+///   makeChecksummedRequest(id, payload), lookupError(source, hex)
 ///   csrHmacKey()                      key of the CSR envelope's tag, or null
 ///   isMcu(), release
 export async function initProvisioning(ctx) {
@@ -248,7 +248,7 @@ export async function initProvisioning(ctx) {
   function explain(err) {
     const text = String(err && err.message ? err.message : err);
     const code = text.match(/MailboxCmdFailed\((\d+)\)/);
-    const info = code && ctx.lookupError("0x" + (Number(code[1]) >>> 0).toString(16).padStart(8, "0"));
+    const info = code && ctx.lookupError("caliptra", "0x" + (Number(code[1]) >>> 0).toString(16).padStart(8, "0"));
     return info ? `${text} (${info.name}: ${info.desc})` : text;
   }
 
@@ -295,7 +295,7 @@ export async function initProvisioning(ctx) {
     while (!emu.ready_for_runtime()) {
       const fatal = JSON.parse(emu.get_error_registers()).cptra_fw_error_fatal;
       if (fatal !== "0x00000000") {
-        const info = ctx.lookupError(fatal);
+        const info = ctx.lookupError("caliptra", fatal);
         throw new Error(`Caliptra stopped with fatal error ${fatal}${info ? ` (${info.name})` : ""} before the runtime started`);
       }
       if (cycles >= LIMIT) throw new Error("the runtime did not start");
@@ -510,12 +510,11 @@ export async function initProvisioning(ctx) {
     } catch (e) {
       if (!/INCORRECT_PAUSER_PRIVILEGE_LEVEL/.test(e.message)) throw e;
       // Storing a certificate is reserved for the privileged mailbox user
-      // (PL0). In Caliptra 2.0's Caliptra + MCU mode the page talks to
-      // Caliptra as a second SoC user, which is not.
-      log(`${e.message}\nCaliptra only lets its privileged mailbox user (PL0) store a certificate, and on this release ` +
-        "the page's mailbox user in Caliptra + MCU mode is not that user. The certificate is not stored; " +
-        "use Caliptra-only mode to store it.\n");
-      notes.push("not stored: the page's mailbox user is not privileged (PL0) in this mode");
+      // (PL0), which the firmware image names. The page is that user for
+      // the default images; an image of the user's own can name another.
+      log(`${e.message}\nCaliptra only lets its privileged mailbox user (PL0) store a certificate, and the ` +
+        "loaded firmware image names a user other than the page's. The certificate is not stored.\n");
+      notes.push("not stored: the page's mailbox user is not privileged (PL0) with this firmware");
       return { skipped: notes.join("; ") };
     }
     stored[id.id] = { cert, serial: st.issued.info.serial };

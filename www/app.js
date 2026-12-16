@@ -135,7 +135,8 @@ function applyReleaseFeatures() {
   updateModeVisibility();
 }
 
-// Load error code lookup table (Caliptra + MCU)
+// Error code tables, by the firmware that reports the code ("caliptra" or
+// "mcu"). The two use some of the same numbers for different errors.
 let ERROR_CODES = {};
 fetch(`${ASSETS}error-codes.json`).then(r => r.json()).then(j => { ERROR_CODES = j; }).catch(e => {
   console.warn("Failed to load error-codes.json:", e);
@@ -182,18 +183,17 @@ const buildInfoReady = fetch(`${ASSETS}build-info.json`).then(r => r.json()).the
   console.warn("Failed to load build-info.json:", e);
 });
 
-function lookupError(hex) {
-  // hex format: "0xXXXXXXXX" lowercase
-  const norm = hex.toLowerCase();
-  return ERROR_CODES[norm] || null;
+// `source` is "caliptra" or "mcu"; `hex` is "0x" and 8 digits.
+function lookupError(source, hex) {
+  return ERROR_CODES[source]?.[hex.toLowerCase()] || null;
 }
 
-function formatErrorEntry(label, val) {
+function formatErrorEntry(source, label, val) {
   if (!val || val === "0x00000000" || val === 0) return null;
   const hexStr = typeof val === "number"
     ? "0x" + (val >>> 0).toString(16).padStart(8, "0")
     : val;
-  const info = lookupError(hexStr);
+  const info = lookupError(source, hexStr);
   if (info) {
     return `${label}: ${hexStr}\n  ${info.name}\n  ${info.desc}`;
   }
@@ -225,9 +225,9 @@ function updateErrorDecoder() {
 
   // Caliptra core
   const cptraEntries = [];
-  const e1 = formatErrorEntry("Caliptra fw_error_fatal", regs.cptra_fw_error_fatal);
+  const e1 = formatErrorEntry("caliptra", "Caliptra fw_error_fatal", regs.cptra_fw_error_fatal);
   if (e1) cptraEntries.push(e1);
-  const e2 = formatErrorEntry("Caliptra fw_error_non_fatal", regs.cptra_fw_error_non_fatal);
+  const e2 = formatErrorEntry("caliptra", "Caliptra fw_error_non_fatal", regs.cptra_fw_error_non_fatal);
   if (e2) cptraEntries.push(e2);
   if (regs.cptra_fw_extended_error_info) {
     const ext = regs.cptra_fw_extended_error_info;
@@ -243,9 +243,9 @@ function updateErrorDecoder() {
   // MCI (subsystem mode only)
   if (regs.mci_fw_error_fatal !== undefined) {
     const mciEntries = [];
-    const m1 = formatErrorEntry("MCI fw_error_fatal", regs.mci_fw_error_fatal);
+    const m1 = formatErrorEntry("mcu", "MCI fw_error_fatal", regs.mci_fw_error_fatal);
     if (m1) mciEntries.push(m1);
-    const m2 = formatErrorEntry("MCI fw_error_non_fatal", regs.mci_fw_error_non_fatal);
+    const m2 = formatErrorEntry("mcu", "MCI fw_error_non_fatal", regs.mci_fw_error_non_fatal);
     if (m2) mciEntries.push(m2);
     if (regs.mci_fw_extended_error_info) {
       const ext = regs.mci_fw_extended_error_info;
@@ -259,7 +259,7 @@ function updateErrorDecoder() {
     }
   }
 
-  // UART-detected fatal errors (parse "Fatal Error: 0xXXXXXXXX" patterns)
+  // Errors the Caliptra ROM printed (parse "Fatal Error: 0xXXXXXXXX" patterns)
   const uartText = uartOutput.textContent || "";
   const fatalRe = /Fatal Error:\s*(0x[0-9a-fA-F]{1,8})/g;
   const seen = new Set();
@@ -269,7 +269,7 @@ function updateErrorDecoder() {
     const hex = "0x" + parseInt(match[1], 16).toString(16).padStart(8, "0").toLowerCase();
     if (seen.has(hex)) continue;
     seen.add(hex);
-    const info = lookupError(hex);
+    const info = lookupError("caliptra", hex);
     if (info) {
       uartEntries.push(`UART Fatal: ${hex}\n  ${info.name}\n  ${info.desc}`);
     } else {
@@ -995,7 +995,7 @@ function runLoop() {
       mcuExitReported = true;
       running = false;
       const hex = "0x" + (exitStatus >>> 0).toString(16).padStart(8, "0");
-      const info = lookupError(hex);
+      const info = lookupError("mcu", hex);
       setStatus(
         `MCU halted: exit status ${hex}${info ? ` (${info.name})` : ""}`,
         "exited"
@@ -2795,7 +2795,7 @@ async function runPqStep(label, cmdKey, payload) {
     });
   } catch (err) {
     const code = String(err).match(/MailboxCmdFailed\((\d+)\)/);
-    const info = code && lookupError("0x" + (Number(code[1]) >>> 0).toString(16).padStart(8, "0"));
+    const info = code && lookupError("caliptra", "0x" + (Number(code[1]) >>> 0).toString(16).padStart(8, "0"));
     pqOutput.textContent = `${cmdKey} failed: ${err}${info ? `\n${info.name}: ${info.desc}` : ""}\n`;
     pqStatus.textContent = `${label}: failed`;
     pqStatus.className = "status status-err";
