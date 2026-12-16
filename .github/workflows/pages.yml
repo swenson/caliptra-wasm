@@ -77,6 +77,11 @@ jobs:
         with:
           node-version: 22
 
+      - name: Mailbox command test
+        # Compare the page's request forms with each release's request
+        # structs, and send a few of the forms to its firmware.
+        run: node tests/mailbox-commands-test.mjs
+
       - name: Browser boot test
         # Load the built page in headless Firefox (preinstalled on the
         # runner) and boot both emulator modes of every release to their

@@ -13,8 +13,8 @@
 #   * for 1.x (a release directory with a firmware.json), downloads and
 #     verifies the official ROM and firmware releases it lists instead, since
 #     1.x is core-only and its firmware does not need building;
-#   * writes build-info.json, error-codes.json and mailbox-commands.json into
-#     www/v<release>/,
+#   * writes build-info.json, error-codes.json, mailbox-commands.json and
+#     mailbox-layouts.json into www/v<release>/,
 # then builds the test CA (ca/, the same for every release) into www/ca/, and
 # finally writes www/versions.json, which the page reads to offer the
 # releases that were built.
@@ -206,6 +206,8 @@ build_release() {
     fi
     caliptra_sw_src="$(package_root "$dir" caliptra-api 1)"
     ./tools/build-mailbox-commands.py --caliptra-sw "$caliptra_sw_src" -o "$out/mailbox-commands.json"
+    ./tools/build-mailbox-layouts.py --release-dir "$dir" --caliptra-sw "$caliptra_sw_src" \
+        -o "$out/mailbox-layouts.json"
 
     if [ -f "$dir/firmware.json" ]; then
         # 1.x: core only, so no MCU; the ROM and firmware are the official

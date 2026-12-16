@@ -343,6 +343,8 @@
               <option value="ECDSA384_SIGNATURE_VERIFY">ECDSA384_SIGNATURE_VERIFY (0x45435632)</option>
               <option value="LMS_SIGNATURE_VERIFY">LMS_SIGNATURE_VERIFY (0x4C4D5632)</option>
               <option value="MLDSA87_SIGNATURE_VERIFY">MLDSA87_SIGNATURE_VERIFY (0x4D4C5632)</option>
+              <option value="ECDSA384_VERIFY">ECDSA384_VERIFY (0x53494756)</option>
+              <option value="LMS_VERIFY">LMS_VERIFY (0x4C4D5356)</option>
             </optgroup>
             <optgroup label="Measurement / DPE">
               <option value="STASH_MEASUREMENT">STASH_MEASUREMENT (0x4D454153)</option>
@@ -364,6 +366,7 @@
               <option value="ADD_SUBJECT_ALT_NAME">ADD_SUBJECT_ALT_NAME (0x414C544E)</option>
               <option value="CERTIFY_KEY_EXTENDED_ECC384">CERTIFY_KEY_EXTENDED_ECC384 (0x434B4558)</option>
               <option value="CERTIFY_KEY_EXTENDED_MLDSA87">CERTIFY_KEY_EXTENDED_MLDSA87 (0x434B584D)</option>
+              <option value="CERTIFY_KEY_CHUNKS">CERTIFY_KEY_CHUNKS (0x434B4348)</option>
             </optgroup>
             <optgroup label="Firmware">
               <option value="ACTIVATE_FIRMWARE">ACTIVATE_FIRMWARE (0x41435446)</option>
@@ -373,6 +376,8 @@
             <optgroup label="Auth Manifest">
               <option value="SET_AUTH_MANIFEST">SET_AUTH_MANIFEST (0x41544D4E)</option>
               <option value="VERIFY_AUTH_MANIFEST">VERIFY_AUTH_MANIFEST (0x4154564D)</option>
+              <option value="SET_OWNER_AUTH_MANIFEST">SET_OWNER_AUTH_MANIFEST (0x4F414D4E)</option>
+              <option value="VERIFY_OWNER_AUTH_MANIFEST">VERIFY_OWNER_AUTH_MANIFEST (0x4F41564D)</option>
               <option value="AUTHORIZE_AND_STASH">AUTHORIZE_AND_STASH (0x41545348)</option>
             </optgroup>
             <optgroup label="Recovery">
@@ -391,9 +396,11 @@
               <option value="CM_SHA_HASH">CM SHA Hash — composite (INIT→UPDATE→FINAL)</option>
               <option value="CM_STATUS">CM_STATUS (0x434D5354)</option>
               <option value="CM_IMPORT">CM_IMPORT (0x434D494D)</option>
+              <option value="CM_KEY_GEN">CM_KEY_GEN (0x434D4B47)</option>
               <option value="CM_DELETE">CM_DELETE (0x434D444C)</option>
               <option value="CM_CLEAR">CM_CLEAR (0x434D434C)</option>
               <option value="CM_SHA">CM_SHA (0x434D5348)</option>
+              <option value="CM_SHA_DMA">CM_SHA_DMA (0x434D5341)</option>
               <option value="CM_SHA_INIT">CM_SHA_INIT (0x434D5349)</option>
               <option value="CM_SHA_UPDATE">CM_SHA_UPDATE (0x434D5355)</option>
               <option value="CM_SHA_FINAL">CM_SHA_FINAL (0x434D5346)</option>
@@ -456,6 +463,7 @@
               <option value="OCP_LOCK_GET_STATUS">OCP_LOCK_GET_STATUS (0x47535441)</option>
               <option value="OCP_LOCK_UNLOAD_MEK">OCP_LOCK_UNLOAD_MEK (0x554D454B)</option>
               <option value="OCP_LOCK_LOAD_MEK">OCP_LOCK_LOAD_MEK (0x4C4D454B)</option>
+              <option value="OCP_LOCK_LOAD_KAT_MEK">OCP_LOCK_LOAD_KAT_MEK (0x4C4B4154)</option>
             </optgroup>
           </select>
           </div>

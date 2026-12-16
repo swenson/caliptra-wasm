@@ -174,26 +174,50 @@ async function pickReleases(bidi, context, picks) {
   throw new Error(`picking ROM ${picks.rom.version} / firmware ${picks.firmware.version} did not take effect`);
 }
 
-// Send VERSION from the Mailbox panel, as a user would, and expect a decoded
-// response.
-async function checkMailboxPanel(bidi, context, name) {
+// Pick a command in the Mailbox panel, fill in its form (or the raw payload),
+// press Send and wait for a response that matches `done`.
+async function sendFromPanel(bidi, context, name, cmd, { values = {}, raw = null, done }) {
   await bidi.eval(context, `(() => {
+    const mode = document.querySelector('input[name="mbox-input-mode"][value="${raw === null ? "form" : "raw"}"]');
+    mode.checked = true;
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
     const sel = document.getElementById("mbox-cmd");
-    sel.value = "VERSION";
+    sel.value = ${JSON.stringify(cmd)};
     sel.dispatchEvent(new Event("change", { bubbles: true }));
+    if (sel.selectedOptions[0].disabled) throw new Error(sel.value + " is disabled");
+    for (const [field, value] of Object.entries(${JSON.stringify(values)})) {
+      document.querySelector('#mbox-form-fields [data-field-name="' + field + '"]').value = value;
+    }
+    if (${raw !== null}) document.getElementById("mbox-payload").value = ${JSON.stringify(raw ?? "")};
     document.getElementById("btn-mbox-send").click();
     return true;
   })()`);
+  let out = "";
   for (let i = 0; i < 60; i++) {
     await sleep(500);
-    const out = await bidi.eval(context, `document.getElementById("mbox-response").textContent`);
-    if (/Error/.test(out)) throw new Error(`${name}: mailbox VERSION failed:\n${out}`);
-    if (/--- Decoded ---/.test(out)) {
-      console.log(`  mailbox VERSION ok`);
+    out = await bidi.eval(context, `document.getElementById("mbox-response").textContent`);
+    if (done.test(out)) {
+      console.log(`  mailbox ${cmd} ok`);
       return;
     }
+    if (/^Error/m.test(out)) break;
   }
-  throw new Error(`${name}: mailbox VERSION got no response`);
+  throw new Error(`${name}: mailbox ${cmd} gave an unexpected response:\n${tail(out)}`);
+}
+
+// Use the Mailbox panel as a user would: a command without parameters, a
+// form, a value that is too long for its field, and a bare firmware image.
+async function checkMailboxPanel(bidi, context, name, release) {
+  const send = (cmd, opts) => sendFromPanel(bidi, context, name, cmd, opts);
+  await send("VERSION", { done: /--- Decoded ---/ });
+  if (release.startsWith("1.")) {
+    // An all-zero key and signature: the hash is taken, the command fails.
+    await send("ECDSA384_VERIFY", { values: { message: "616263" }, done: /Hashed the 3-byte message[^]*Error: Mailbox error/ });
+  } else {
+    await send("CM_KEY_GEN", { values: { key_usage: "2", key_size: "0x20" }, done: /Response \(136 bytes\)/ });
+    await send("CM_IMPORT", { values: { input: "00".repeat(65) }, done: /Error: input is 65 bytes; this command takes at most 64/ });
+    await send("FIRMWARE_VERIFY", { raw: "00".repeat(64), done: /Request: firmware image \(64 bytes\)[^]*(Response|Error: Mailbox error)/ });
+  }
 }
 
 // On releases with the PQ.DevID card enabled (1.x runtime 1.3+), provision
@@ -374,7 +398,7 @@ async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, out
     // mailbox commands after the main loop starts, and a failure there halts
     // the MCU (caught above via the status and UART checks).
     if (bootedAt !== null && elapsed - bootedAt >= settleSecs) {
-      await checkMailboxPanel(bidi, context, name);
+      await checkMailboxPanel(bidi, context, name, release);
       if (mode === "caliptra" && !picks) await checkPqDevId(bidi, context, name);
       await save();
       if (mode === "mcu") await checkErrorDecoder(bidi, context, name, release);

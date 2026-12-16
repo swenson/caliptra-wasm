@@ -43,6 +43,14 @@ Mailbox commands that only some releases support are marked in the command
 menu, e.g. "(2.1+)", and are disabled when running a release without them.
 OCP LOCK was added in 2.1, so its option is hidden for 2.0.
 
+Each command's form follows its request struct in that release's firmware.
+Numbers can be decimal or `0x` hex, and a value that does not fit its field is
+refused. `FIRMWARE_LOAD` and `FIRMWARE_VERIFY` take a bare firmware image
+through **Raw hex**. On 1.x, `ECDSA384_VERIFY`, `LMS_VERIFY` and
+`MLDSA87_SIGNATURE_VERIFY` read the message digest from the SHA accelerator, so
+their forms take the message and the page hashes it there before sending the
+command.
+
 Upstream has not released 2.2: its ROM is at release candidate 1 and its
 firmware is a development build. The menu marks it "(pre-release)", and the
 page opens the newest release that is not a pre-release.
@@ -217,6 +225,7 @@ directory with its own pins:
   page's Provisioning section). The PK hash calculator and the Debug unlock
   page use the same module for SHA-2 and P-384, because the browser's own
   WebCrypto exists only on `localhost` and HTTPS origins.
+- `www/mailbox-commands.js`: the mailbox command IDs and request forms.
 - `www/`: the shared pages, plus `www/v<release>/` with each release's WASM
   module and default images, and `www/versions.json` listing what was built.
   The site icon's source is `www/favicon.svg`; after editing it, run
@@ -245,8 +254,9 @@ cd www && python3 -m http.server 8080
 
 For each 2.x release, `build-wasm.sh` builds the WASM module, the MCU ROM and
 runtime, the default Caliptra ROM/FW images, a matching SoC manifest,
-`defaults.json`, `build-info.json`, `error-codes.json` and
-`mailbox-commands.json` into `www/v<release>/`. For 1.0 and 1.1 it builds
+`defaults.json`, `build-info.json`, `error-codes.json`,
+`mailbox-commands.json` and `mailbox-layouts.json` (each command's request
+layout, for the tests) into `www/v<release>/`. For 1.0 and 1.1 it builds
 the WASM module, downloads and verifies the releases in `firmware.json` (kept in
 `~/.cache/caliptra-wasm/releases`) and writes the same tables. It then builds
 the test CA into `www/ca/` and finishes by writing `www/versions.json`.
@@ -282,6 +292,12 @@ before sending changes. After `./build-wasm.sh`:
 # Boot every 1.x ROM release with every firmware release:
 (cd versions/1.0 && cargo test --release -- --ignored --nocapture)
 
+# The emulator page's mailbox commands: the menu has every command each
+# release's firmware defines, each form matches the firmware's request struct,
+# and a few commands work on the default firmware. Runs in Node. After moving a
+# pin, a failure here lists the forms to add or change.
+node tests/mailbox-commands-test.mjs   # or --release 2.1, --layouts-only
+
 # Browser: serve www/, open the page in headless Firefox, and for every built
 # release press Run in each mode it has, wait for the boot milestones
 # (Caliptra RT ready; in subsystem mode also the MCU runtime main loop), then
@@ -304,8 +320,8 @@ node tests/browser/provisioning-test.mjs   # or --release 2.1, --out DIR
 node tests/browser/calculators-test.mjs   # or --out DIR
 ```
 
-CI runs the test CA's tests and the three browser tests on every pull request
-and before each deploy.
+CI runs the test CA's tests, the mailbox command test and the three browser
+tests on every pull request and before each deploy.
 
 ## Benchmarks
 

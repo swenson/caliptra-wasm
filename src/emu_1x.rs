@@ -14,7 +14,7 @@ use caliptra_api::SocManager;
 use caliptra_emu_periph::MailboxRequester;
 use caliptra_hw_model::{
     BootParams, DeviceLifecycle, ExitStatus, Fuses, HwModel, InitParams, ModelEmulated,
-    SecurityState, TrngMode,
+    SecurityState, ShaAccMode, TrngMode,
 };
 use caliptra_hw_model_types::{EtrngResponse, RandomEtrngResponses, RandomNibbles};
 use caliptra_image_types::ImageManifest;
@@ -317,6 +317,17 @@ impl CaliptraEmulator {
         self.model
             .finish_mailbox_execute()
             .map_err(|e| JsValue::from_str(&format!("Mailbox error: {e:?}")))
+    }
+
+    /// Hash `message` with SHA-384 in the SHA accelerator and release the
+    /// accelerator's lock. The digest stays in its registers, where the 1.x
+    /// signature verification commands read it. Steps the emulator until the
+    /// digest is ready. Fails if something else holds the lock.
+    pub fn sha_acc_hash_sha384(&mut self, message: &[u8]) -> Result<(), JsValue> {
+        self.model
+            .compute_sha512_acc_digest(message, ShaAccMode::Sha384Stream)
+            .map(|_| ())
+            .map_err(|e| JsValue::from_str(&format!("SHA accelerator error: {e:?}")))
     }
 
     /// No-op: Caliptra 1.x has no subsystem debug unlock request register.
