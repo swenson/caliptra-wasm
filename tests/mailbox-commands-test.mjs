@@ -12,6 +12,8 @@
 //   * the commands listed as the ROM's are the ones its ROM takes, and the
 //     flows that start in the ROM work (manufacturing debug unlock, OCP LOCK);
 //   * the default MCU runtime answers the commands on the MCU mailbox;
+//   * the emulators stop at the statuses that the page offers to pause at
+//     (boot-statuses.json);
 //   * www/decode.js reads responses, the key vault, the fuse registers and OTP
 //     memory of a booted device.
 //
@@ -196,7 +198,6 @@ class Emulator {
     self.emu = new mod.CaliptraEmulator(
       file("default-rom.bin"), pk.vendor_pk_hash, pk.owner_pk_hash, inRom ? undefined : self.fw, self.manifest,
       lifecycle, subsystem, subsystem && release !== "2.0", self.mcuFw, debugIntent, "", false);
-    if (self.emu.boot_error()) throw new Error(`${release}: ${self.emu.boot_error()}`);
     return self;
   }
 
@@ -221,6 +222,7 @@ class Emulator {
     const limit = Number(this.emu.total_steps()) + 400_000_000;
     while (!done()) {
       if (Number(this.emu.total_steps()) > limit) throw new Error(`${this.release}: timed out waiting for ${what}`);
+      if (this.emu.boot_error()) throw new Error(`${this.release}: ${this.emu.boot_error()}`);
       this.emu.step(50_000);
     }
   }
@@ -333,6 +335,42 @@ async function checkRomFlows2x(release) {
   e.loadFirmware();
   e.send("OCP_LOCK_INITIALIZE_MEK_SECRET");
   expect(e.send("OCP_LOCK_DERIVE_MEK").length === 28, "OCP_LOCK_DERIVE_MEK after reporting the HEK in the ROM");
+}
+
+// Stop at each status the page offers, in its order, except those that a plain
+// boot does not reach. Then stop at some that mailbox commands lead to.
+async function checkPauses(release) {
+  const NOT_IN_BOOT = /Csr|Hek|StableOwner|UpdateReset|SelfTest/;
+  const e = await Emulator.create(release);
+  const { emu, commands } = e;
+  const groups = readJson(`v${release}`, "boot-statuses.json").filter((g) => g.register === "caliptra");
+  const statuses = new Map(groups.flatMap((g) => g.statuses));
+  const stopAt = (name, limit) => {
+    emu.set_pause_status(statuses.get(name));
+    const end = Number(emu.total_steps()) + limit;
+    while (!emu.paused_at_status()) {
+      if (Number(emu.total_steps()) > end) throw new Error(`${release}: did not stop at ${name}`);
+      emu.step(50_000);
+    }
+  };
+  const inBoot = [...statuses.keys()].filter((name) => !NOT_IN_BOOT.test(name));
+  for (const name of inBoot) stopAt(name, 10_000_000);
+  emu.set_pause_status();
+  emu.step(2_000_000);
+  expect(emu.ready_for_runtime() && !emu.paused_at_status(), `stops at ${inBoot.length} statuses on the way to the runtime`);
+
+  // The self test runs once the response to its command was read.
+  emu.mailbox_start(commands.SELF_TEST_START, makeChecksummedRequest(commands.SELF_TEST_START, new Uint8Array(0)));
+  e.stepUntil(() => !emu.mailbox_busy(), "SELF_TEST_START");
+  emu.mailbox_finish();
+  stopAt("RtFipSelfTestStarted", 10_000_000);
+  stopAt("RtFipSelfTestComplete", 100_000_000);
+  if (release.startsWith("1.")) {
+    emu.step(2_000_000);
+    emu.mailbox_start(commands.FIRMWARE_LOAD, e.fw);
+    for (const name of ["UpdateResetStarted", "UpdateResetComplete", "RtReadyForCommands"]) stopAt(name, 20_000_000);
+  }
+  console.log("  stops at statuses that mailbox commands lead to");
 }
 
 // Check decoded rows ({name, text, note}) by name: each must read "text note".
@@ -587,6 +625,7 @@ if (!layoutsOnly) {
     console.log(`${release}: sending commands to the ROM`);
     await checkRomCommands(release, romSweep);
     await checkLateLoad(release);
+    await checkPauses(release);
     if (release.startsWith("1.")) continue;
     await checkRomFlows2x(release);
     console.log(`${release}: sending commands to the MCU`);

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use caliptra_api::SocManager;
 use caliptra_emu_periph::MailboxRequester;
 use caliptra_hw_model::{
-    BootParams, DeviceLifecycle, ExitStatus, Fuses, HwModel, InitParams, ModelEmulated,
+    BootParams, DeviceLifecycle, ExitStatus, Fuses, HwModel, InitParams, ModelEmulated, ModelError,
     SecurityState, ShaAccMode, TrngMode,
 };
 use caliptra_hw_model_types::{EtrngResponse, RandomEtrngResponses, RandomNibbles};
@@ -24,11 +24,9 @@ use sha2::{Digest, Sha384};
 use wasm_bindgen::prelude::*;
 use zerocopy::{FromBytes, IntoBytes};
 
+use crate::boot::{Boot, Firmware, StatusPause, MFG_FLAG_GENERATE_IDEVID_CSR};
 use crate::fuse_config::FuseConfig;
-use crate::{
-    download_idevid_csr, format_keyvault_json, parse_pk_hash, wait_ready_for_fw, SharedBuffer,
-    MFG_FLAG_GENERATE_IDEVID_CSR,
-};
+use crate::{format_keyvault_json, parse_pk_hash, SharedBuffer};
 
 /// The vendor and owner PK hashes of a 1.x firmware bundle: SHA-384 of the
 /// manifest preamble's `vendor_pub_keys` (4 ECC + 32 LMS keys) and
@@ -93,16 +91,23 @@ fn read_fuse_registers_json(mgr: &mut impl SocManager) -> String {
     json
 }
 
+/// Hand the firmware to a ROM that is ready for it.
+pub(crate) fn start_upload(
+    model: &mut ModelEmulated,
+    firmware: &Firmware,
+) -> Result<(), ModelError> {
+    const FIRMWARE_LOAD: u32 = 0x4657_4C44;
+    model.start_mailbox_execute(FIRMWARE_LOAD, &firmware.fw)
+}
+
 /// The Caliptra 1.x emulator, exposed to JavaScript via wasm-bindgen.
 #[wasm_bindgen]
 pub struct CaliptraEmulator {
     model: ModelEmulated,
     log_buffer: SharedBuffer,
     total_steps: u64,
-    boot_error: Option<String>,
-    idevid_csr: Option<Vec<u8>>,
-    /// Whether firmware was handed to the ROM, at boot or by `load_firmware`.
-    fw_uploaded: bool,
+    boot: Boot,
+    pause: StatusPause<u32>,
 }
 
 #[wasm_bindgen]
@@ -127,7 +132,7 @@ impl CaliptraEmulator {
         gen_idevid_csr: bool,
     ) -> Result<CaliptraEmulator, JsValue> {
         console_error_panic_hook::set_once();
-        let _ = (soc_manifest, subsystem_mode, ocp_lock, mcu_fw);
+        let _ = (subsystem_mode, ocp_lock);
 
         let key_manifest_pk_hash =
             parse_pk_hash(vendor_pk_hash_hex).map_err(|e| JsValue::from_str(&e))?;
@@ -177,9 +182,6 @@ impl CaliptraEmulator {
             ..Default::default()
         };
 
-        // Use new_unbooted + boot separately so we keep the model even if
-        // boot fails (e.g., PK hash mismatch). This lets the user see UART
-        // output and logs from the failed boot attempt.
         let mut model = ModelEmulated::new_unbooted(init_params)
             .map_err(|e| JsValue::from_str(&format!("Failed to create emulator: {e}")))?;
 
@@ -190,88 +192,100 @@ impl CaliptraEmulator {
             Some(_) => BootParams::default().wdt_timeout_cycles,
             None => NO_TIMEOUT_CYCLES,
         };
+        model
+            .boot(BootParams {
+                fuses,
+                initial_dbg_manuf_service_reg: if gen_idevid_csr {
+                    MFG_FLAG_GENERATE_IDEVID_CSR
+                } else {
+                    0
+                },
+                wdt_timeout_cycles,
+                ..Default::default()
+            })
+            .map_err(|e| JsValue::from_str(&format!("Failed to start Caliptra: {e}")))?;
 
-        let mut idevid_csr = None;
-        let boot_result: Result<(), String> = if gen_idevid_csr {
-            // HwModel::boot would clear the manufacturing flag without
-            // reading the CSR from the mailbox. Boot without firmware, take
-            // the CSR as a manufacturing tester does, then load the firmware
-            // the way boot does.
-            (|| {
-                model
-                    .boot(BootParams {
-                        fuses,
-                        initial_dbg_manuf_service_reg: MFG_FLAG_GENERATE_IDEVID_CSR,
-                        wdt_timeout_cycles,
-                        ..Default::default()
-                    })
-                    .map_err(|e| e.to_string())?;
-                idevid_csr = Some(download_idevid_csr(&mut model)?);
-                let Some(fw) = fw_image.as_deref() else {
-                    return Ok(());
-                };
-                wait_ready_for_fw(&mut model)?;
-                model.upload_firmware(fw).map_err(|e| e.to_string())
-            })()
-        } else {
-            model
-                .boot(BootParams {
-                    fuses,
-                    fw_image: fw_image.as_deref(),
-                    wdt_timeout_cycles,
-                    ..Default::default()
-                })
-                .map_err(|e| e.to_string())
-        };
-
+        let firmware = fw_image.map(|fw| Firmware {
+            fw,
+            soc_manifest,
+            mcu_fw,
+        });
         Ok(CaliptraEmulator {
             model,
             log_buffer,
             total_steps: 0,
-            boot_error: boot_result
-                .err()
-                .map(|e| format!("[WASM] Boot error: {e}\n")),
-            idevid_csr,
-            fw_uploaded: fw_image.is_some(),
+            boot: Boot::new(gen_idevid_csr, firmware),
+            pause: StatusPause::new(),
         })
     }
 
     /// Load the firmware into an emulator created without `fw_image`, which
-    /// stays in the ROM and takes the ROM's mailbox commands until then. Steps
-    /// until the ROM is ready for the firmware, then until it has taken the
-    /// bundle. The runtime is up once `ready_for_runtime` returns true.
+    /// stays in the ROM and takes the ROM's mailbox commands until then. The
+    /// ROM takes the firmware during the next calls to `step`, once it is ready
+    /// and no mailbox command is running. If that fails, `boot_error` says why.
+    /// The runtime is up once `ready_for_runtime` returns true.
     ///
     /// `soc_manifest` and `mcu_fw` are ignored (there is no subsystem in 1.x).
     ///
-    /// Fails without side effects if firmware was already handed to the ROM.
-    /// If the ROM does not become ready (it may be waiting for a debug unlock
-    /// command), the firmware is not handed over and the call can be repeated.
+    /// Fails without side effects if the emulator was already given firmware.
     /// A bundle the ROM rejects is a fatal error: create a new emulator.
     pub fn load_firmware(
         &mut self,
-        fw: &[u8],
+        fw: Vec<u8>,
         soc_manifest: Option<Vec<u8>>,
         mcu_fw: Option<Vec<u8>>,
     ) -> Result<(), JsValue> {
-        let _ = (soc_manifest, mcu_fw);
-        self.try_load_firmware(fw)
+        self.boot
+            .load(Firmware {
+                fw,
+                soc_manifest,
+                mcu_fw,
+            })
             .map_err(|e| JsValue::from_str(&e))
     }
 
     /// What the ROM sent the SoC when the emulator was created with
-    /// `gen_idevid_csr`: the IDevID ECC CSR. `undefined` otherwise.
+    /// `gen_idevid_csr`: the IDevID ECC CSR. `undefined` until then,
+    /// and without `gen_idevid_csr`.
     pub fn idevid_csr_envelope(&self) -> Option<Vec<u8>> {
-        self.idevid_csr.clone()
+        self.boot.idevid_csr.clone()
     }
 
-    /// Step the emulator by `n` clock cycles. Returns true if the emulator
-    /// is still running (has not exited).
+    /// Step the emulator by `n` clock cycles, or until the status chosen with
+    /// `set_pause_status` is reached. Returns true if the emulator is still
+    /// running (has not exited).
     pub fn step(&mut self, n: u32) -> bool {
+        self.pause.paused = false;
         for _ in 0..n {
+            self.boot.advance(&mut self.model);
             self.model.step();
             self.total_steps += 1;
+            if self
+                .pause
+                .check(|at| self.model.soc_ifc().cptra_boot_status().read() == at)
+            {
+                break;
+            }
         }
         !self.model.output().exit_requested()
+    }
+
+    /// Choose the boot status (a CPTRA_BOOT_STATUS value) that stops `step`,
+    /// or `undefined` for none. Each time Caliptra reports the status, `step`
+    /// returns right after that cycle and `paused_at_status` returns true; the
+    /// next `step` carries on. A status that is already set does not count.
+    ///
+    /// `mailbox_execute` does not stop at the status.
+    pub fn set_pause_status(&mut self, status: Option<u32>) {
+        self.pause.set(status, |at| {
+            self.model.soc_ifc().cptra_boot_status().read() == at
+        });
+    }
+
+    /// Whether the last `step` stopped at the status chosen with
+    /// `set_pause_status`. False once another status is chosen.
+    pub fn paused_at_status(&self) -> bool {
+        self.pause.paused
     }
 
     /// Get accumulated UART output text since the last call to this method.
@@ -316,9 +330,10 @@ impl CaliptraEmulator {
         self.model.output().exit_status() == Some(ExitStatus::Passed)
     }
 
-    /// Get the boot error message, if boot failed.
+    /// Why the boot stopped before the ROM had taken the firmware, or
+    /// `undefined` if it did not. Set during `step`.
     pub fn boot_error(&self) -> Option<String> {
-        self.boot_error.clone()
+        self.boot.error.clone()
     }
 
     /// Execute a mailbox command; see the 2.x emulator.
@@ -336,6 +351,8 @@ impl CaliptraEmulator {
     /// `step` until `mailbox_busy()` is false, then `mailbox_finish` for the
     /// response. Lets the page keep updating during long commands (the
     /// software ML-DSA commands on 1.x take tens of millions of cycles).
+    ///
+    /// Fails if the mailbox is in use, as it is while the ROM takes the firmware.
     pub fn mailbox_start(&mut self, cmd: u32, request: &[u8]) -> Result<(), JsValue> {
         self.model
             .start_mailbox_execute(cmd, request)
@@ -404,17 +421,6 @@ impl CaliptraEmulator {
     }
 }
 
-impl CaliptraEmulator {
-    fn try_load_firmware(&mut self, fw: &[u8]) -> Result<(), String> {
-        if self.fw_uploaded {
-            return Err("the firmware has already been loaded".into());
-        }
-        wait_ready_for_fw(&mut self.model)?;
-        self.fw_uploaded = true;
-        self.model.upload_firmware(fw).map_err(|e| e.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,13 +458,13 @@ mod tests {
             gen_idevid_csr,
         )
         .map_err(|e| format!("{e:?}"))?;
-        if let Some(e) = emu.boot_error() {
-            return Err(e);
-        }
         let mut ready_at = None;
         while emu.total_steps() < 200_000_000 {
             if !emu.step(1_000_000) {
                 return Err("emulator exited".into());
+            }
+            if let Some(e) = emu.boot_error() {
+                return Err(e);
             }
             let errs = emu.get_error_registers();
             if !errs.contains("\"cptra_fw_error_fatal\":\"0x00000000\"") {
@@ -513,10 +519,35 @@ mod tests {
         .unwrap();
         emu.step(30_000_000);
         assert!(!emu.ready_for_runtime());
-        emu.try_load_firmware(&fw).unwrap();
-        assert!(emu.try_load_firmware(&fw).is_err());
+        emu.load_firmware(fw, None, None).unwrap();
         emu.step(40_000_000);
+        assert_eq!(emu.boot_error(), None);
         assert!(emu.ready_for_runtime());
+    }
+
+    /// `step` stops in the cycle in which the ROM, FMC or runtime reports the
+    /// chosen status, and carries on from there.
+    #[test]
+    fn test_pause_at_status() {
+        let rom = std::fs::read(test_asset("default-rom.bin")).unwrap();
+        let fw = std::fs::read(test_asset("default-fw.bin")).unwrap();
+        let hashes = fw_pk_hashes(&fw).unwrap();
+        let mut emu = CaliptraEmulator::new(
+            &rom,
+            hashes.split('"').nth(3).unwrap(),
+            hashes.split('"').nth(7).unwrap(),
+            Some(fw),
+            None,
+            "production",
+            false,
+            false,
+            None,
+            false,
+            "",
+            false,
+        )
+        .unwrap();
+        crate::boot::tests::check_pause_at_status(&mut emu);
     }
 
     /// Boots every ROM release with every firmware release from

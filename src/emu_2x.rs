@@ -10,7 +10,9 @@ use caliptra_api_types::{
     DeviceLifecycle, Fuses, SecurityState, DEFAULT_CPTRA_OBF_KEY, DEFAULT_CSR_HMAC_KEY,
 };
 use caliptra_emu_periph::MailboxRequester;
-use caliptra_hw_model::{BootParams, ExitStatus, HwModel, InitParams, ModelEmulated, TrngMode};
+use caliptra_hw_model::{
+    BootParams, ExitStatus, HwModel, InitParams, ModelEmulated, ModelError, TrngMode,
+};
 use caliptra_hw_model_types::{EtrngResponse, RandomEtrngResponses, RandomNibbles};
 use caliptra_image_types::ImageManifest;
 use rand::rngs::StdRng;
@@ -19,13 +21,11 @@ use sha2::{Digest, Sha384};
 use wasm_bindgen::prelude::*;
 use zerocopy::{FromBytes, IntoBytes};
 
+use crate::boot::{Boot, Firmware, StatusPause, MFG_FLAG_GENERATE_IDEVID_CSR};
 use crate::fuse_config::FuseConfig;
 #[cfg(test)]
 use crate::test_asset;
-use crate::{
-    download_idevid_csr, format_keyvault_json, parse_pk_hash, wait_ready_for_fw, SharedBuffer,
-    MFG_FLAG_GENERATE_IDEVID_CSR,
-};
+use crate::{format_keyvault_json, parse_pk_hash, SharedBuffer};
 
 /// Write the SoC interface's debug service request register. 2.0 names it
 /// `ss_dbg_manuf_service_reg_req`; 2.1 renamed it `ss_dbg_service_reg_req`
@@ -136,23 +136,26 @@ fn read_fuse_registers_json(mgr: &mut impl SocManager) -> String {
 
 /// Hand the firmware to a ROM that is ready for it, as `HwModel::boot` does:
 /// through the recovery interface in subsystem mode, else through the mailbox.
-fn upload_firmware(
+pub(crate) fn start_upload(
     model: &mut ModelEmulated,
-    fw: &[u8],
-    soc_manifest: Option<&[u8]>,
-    mcu_fw: Option<&[u8]>,
-) -> Result<(), String> {
+    firmware: &Firmware,
+) -> Result<(), ModelError> {
+    const FIRMWARE_LOAD: u32 = 0x4657_4C44;
+    const RI_DOWNLOAD_FIRMWARE: u32 = 0x5249_4644;
     // The 2.2 runtime waits for the SoC to end the measurement stash before
     // it takes commands.
     #[cfg(feature = "caliptra-2-2")]
     model.assert_end_of_stash();
-    let subsystem_mode = model.soc_ifc().cptra_hw_config().read().subsystem_mode_en();
-    if subsystem_mode {
-        model.upload_firmware_rri(fw, soc_manifest, mcu_fw)
+    if model.soc_ifc().cptra_hw_config().read().subsystem_mode_en() {
+        model.put_firmware_in_rri(
+            &firmware.fw,
+            firmware.soc_manifest.as_deref(),
+            firmware.mcu_fw.as_deref(),
+        )?;
+        model.start_mailbox_execute(RI_DOWNLOAD_FIRMWARE, &[])
     } else {
-        model.upload_firmware(fw)
+        model.start_mailbox_execute(FIRMWARE_LOAD, &firmware.fw)
     }
-    .map_err(|e| e.to_string())
 }
 
 /// The Caliptra emulator, exposed to JavaScript via wasm-bindgen.
@@ -161,15 +164,15 @@ pub struct CaliptraEmulator {
     model: ModelEmulated,
     log_buffer: SharedBuffer,
     total_steps: u64,
-    boot_error: Option<String>,
-    idevid_csr: Option<Vec<u8>>,
-    /// Whether firmware was handed to the ROM, at boot or by `load_firmware`.
-    fw_uploaded: bool,
+    boot: Boot,
+    pause: StatusPause<u32>,
 }
 
 #[wasm_bindgen]
 impl CaliptraEmulator {
-    /// Create a new emulator instance.
+    /// Create a new emulator instance, with Caliptra out of reset. The boot
+    /// itself runs in `step`: the ROM starts, hands over the IDevID CSR if
+    /// asked to, and takes the firmware.
     ///
     /// # Arguments
     /// * `rom` - The ROM binary image (96KB expected)
@@ -267,9 +270,6 @@ impl CaliptraEmulator {
             ..Default::default()
         };
 
-        // Use new_unbooted + boot separately so we keep the model even if
-        // boot fails (e.g., PK hash mismatch). This lets the user see UART
-        // output and logs from the failed boot attempt.
         let mut model = caliptra_hw_model::ModelEmulated::new_unbooted(init_params)
             .map_err(|e| JsValue::from_str(&format!("Failed to create emulator: {e}")))?;
 
@@ -280,90 +280,99 @@ impl CaliptraEmulator {
             Some(_) => BootParams::default().wdt_timeout_cycles,
             None => NO_TIMEOUT_CYCLES,
         };
+        model
+            .boot(BootParams {
+                initial_dbg_manuf_service_reg: if gen_idevid_csr {
+                    MFG_FLAG_GENERATE_IDEVID_CSR
+                } else {
+                    0
+                },
+                wdt_timeout_cycles,
+                ..Default::default()
+            })
+            .map_err(|e| JsValue::from_str(&format!("Failed to start Caliptra: {e}")))?;
 
-        let mut idevid_csr = None;
-        let boot_result: Result<(), String> = if gen_idevid_csr {
-            // HwModel::boot would clear the manufacturing flag without
-            // reading the CSR from the mailbox. Boot without firmware, take
-            // the CSR as a manufacturing tester does, then load the firmware
-            // the way boot does.
-            (|| {
-                model
-                    .boot(BootParams {
-                        initial_dbg_manuf_service_reg: MFG_FLAG_GENERATE_IDEVID_CSR,
-                        wdt_timeout_cycles,
-                        ..Default::default()
-                    })
-                    .map_err(|e| e.to_string())?;
-                idevid_csr = Some(download_idevid_csr(&mut model)?);
-                let Some(fw) = fw_image.as_deref() else {
-                    return Ok(());
-                };
-                wait_ready_for_fw(&mut model)?;
-                upload_firmware(&mut model, fw, soc_manifest.as_deref(), mcu_fw.as_deref())
-            })()
-        } else {
-            model
-                .boot(BootParams {
-                    fw_image: fw_image.as_deref(),
-                    wdt_timeout_cycles,
-                    soc_manifest: soc_manifest.as_deref(),
-                    mcu_fw_image: mcu_fw.as_deref(),
-                    ..Default::default()
-                })
-                .map_err(|e| e.to_string())
-        };
-
+        let firmware = fw_image.map(|fw| Firmware {
+            fw,
+            soc_manifest,
+            mcu_fw,
+        });
         Ok(CaliptraEmulator {
             model,
             log_buffer,
             total_steps: 0,
-            boot_error: boot_result
-                .err()
-                .map(|e| format!("[WASM] Boot error: {e}\n")),
-            idevid_csr,
-            fw_uploaded: fw_image.is_some(),
+            boot: Boot::new(gen_idevid_csr, firmware),
+            pause: StatusPause::new(),
         })
     }
 
     /// Load the firmware into an emulator created without `fw_image`, which
-    /// stays in the ROM and takes the ROM's mailbox commands until then. Steps
-    /// until the ROM is ready for the firmware, then until it has taken the
-    /// bundle. The runtime is up once `ready_for_runtime` returns true.
+    /// stays in the ROM and takes the ROM's mailbox commands until then. The
+    /// ROM takes the firmware during the next calls to `step`, once it is ready
+    /// and no mailbox command is running. If that fails, `boot_error` says why.
+    /// The runtime is up once `ready_for_runtime` returns true.
     ///
     /// `soc_manifest` and `mcu_fw` are used in subsystem mode only.
     ///
-    /// Fails without side effects if firmware was already handed to the ROM.
-    /// If the ROM does not become ready (it may be waiting for a debug unlock
-    /// command), the firmware is not handed over and the call can be repeated.
-    /// A bundle the ROM rejects is a fatal error, which needs a new emulator. In
-    /// subsystem mode the ROM verifies the bundle after this returns, so check
-    /// `get_error_registers` while stepping.
+    /// Fails without side effects if the emulator was already given firmware.
+    /// A bundle the ROM rejects is a fatal error: create a new emulator.
     pub fn load_firmware(
         &mut self,
-        fw: &[u8],
+        fw: Vec<u8>,
         soc_manifest: Option<Vec<u8>>,
         mcu_fw: Option<Vec<u8>>,
     ) -> Result<(), JsValue> {
-        self.try_load_firmware(fw, soc_manifest.as_deref(), mcu_fw.as_deref())
+        self.boot
+            .load(Firmware {
+                fw,
+                soc_manifest,
+                mcu_fw,
+            })
             .map_err(|e| JsValue::from_str(&e))
     }
 
     /// What the ROM sent the SoC when the emulator was created with
     /// `gen_idevid_csr`: the IDevID CSR envelope (the ECC and ML-DSA CSRs and
-    /// their HMAC). `undefined` otherwise.
+    /// their HMAC). `undefined` until then, and without `gen_idevid_csr`.
     pub fn idevid_csr_envelope(&self) -> Option<Vec<u8>> {
-        self.idevid_csr.clone()
+        self.boot.idevid_csr.clone()
     }
 
-    /// Step the emulator by `n` clock cycles. Returns true if the emulator
-    /// is still running (has not exited).
+    /// Step the emulator by `n` clock cycles, or until the status chosen with
+    /// `set_pause_status` is reached. Returns true if the emulator is still
+    /// running (has not exited).
     pub fn step(&mut self, n: u32) -> bool {
+        self.pause.paused = false;
         for _ in 0..n {
+            self.boot.advance(&mut self.model);
             self.model.step();
             self.total_steps += 1;
+            if self
+                .pause
+                .check(|at| self.model.soc_ifc().cptra_boot_status().read() == at)
+            {
+                break;
+            }
         }
         !self.model.output().exit_requested()
+    }
+
+    /// Choose the boot status (a CPTRA_BOOT_STATUS value) that stops `step`,
+    /// or `undefined` for none. Each time Caliptra reports the status, `step`
+    /// returns right after that cycle and `paused_at_status` returns true; the
+    /// next `step` carries on. A status that is already set does not count.
+    ///
+    /// `mailbox_execute` does not stop at the status.
+    pub fn set_pause_status(&mut self, status: Option<u32>) {
+        self.pause.set(status, |at| {
+            self.model.soc_ifc().cptra_boot_status().read() == at
+        });
+    }
+
+    /// Whether the last `step` stopped at the status chosen with
+    /// `set_pause_status`. False once another status is chosen.
+    pub fn paused_at_status(&self) -> bool {
+        self.pause.paused
     }
 
     /// Get accumulated UART output text since the last call to this method.
@@ -408,9 +417,10 @@ impl CaliptraEmulator {
         self.model.output().exit_status() == Some(ExitStatus::Passed)
     }
 
-    /// Get the boot error message, if boot failed.
+    /// Why the boot stopped before the ROM had taken the firmware, or
+    /// `undefined` if it did not. Set during `step`.
     pub fn boot_error(&self) -> Option<String> {
-        self.boot_error.clone()
+        self.boot.error.clone()
     }
 
     /// Execute a mailbox command.
@@ -435,6 +445,8 @@ impl CaliptraEmulator {
     /// `step` until `mailbox_busy()` is false, then `mailbox_finish` for the
     /// response. Lets the page keep updating during long commands (the
     /// software ML-DSA commands on 1.x take tens of millions of cycles).
+    ///
+    /// Fails if the mailbox is in use, as it is while the ROM takes the firmware.
     pub fn mailbox_start(&mut self, cmd: u32, request: &[u8]) -> Result<(), JsValue> {
         self.model
             .start_mailbox_execute(cmd, request)
@@ -512,22 +524,6 @@ impl CaliptraEmulator {
     }
 }
 
-impl CaliptraEmulator {
-    fn try_load_firmware(
-        &mut self,
-        fw: &[u8],
-        soc_manifest: Option<&[u8]>,
-        mcu_fw: Option<&[u8]>,
-    ) -> Result<(), String> {
-        if self.fw_uploaded {
-            return Err("the firmware has already been loaded".into());
-        }
-        wait_ready_for_fw(&mut self.model)?;
-        self.fw_uploaded = true;
-        upload_firmware(&mut self.model, fw, soc_manifest, mcu_fw)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // MCU Emulator (combined Caliptra + MCU subsystem)
 // ---------------------------------------------------------------------------
@@ -543,6 +539,36 @@ pub struct McuEmulator {
     /// For how many cycles in a row `step_watching_mailbox` has seen
     /// Caliptra's mailbox idle.
     mailbox_idle_cycles: u32,
+    pause: StatusPause<McuPauseStatus>,
+}
+
+/// A status that `McuEmulator::step` can stop at.
+#[derive(Clone, Copy)]
+enum McuPauseStatus {
+    /// Caliptra's CPTRA_BOOT_STATUS.
+    Caliptra(u32),
+    /// The MCU ROM's checkpoint, the low half of the MCI's FW_FLOW_STATUS.
+    Checkpoint(u16),
+    /// An MCU boot milestone bit, from the high half of FW_FLOW_STATUS.
+    Milestone(u16),
+}
+
+impl McuPauseStatus {
+    fn is_at(self, model: &mut mcu_hw_model::ModelEmulated) -> bool {
+        use mcu_hw_model::McuHwModel;
+        match self {
+            Self::Caliptra(status) => {
+                model
+                    .caliptra_soc_manager()
+                    .soc_ifc()
+                    .cptra_boot_status()
+                    .read()
+                    == status
+            }
+            Self::Checkpoint(status) => model.mci_boot_checkpoint() == status,
+            Self::Milestone(bit) => u16::from(model.mci_boot_milestones()) & bit != 0,
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -654,13 +680,15 @@ impl McuEmulator {
             otp_log: Vec::new(),
             otp_logging_enabled: true,
             mailbox_idle_cycles: 0,
+            pause: StatusPause::new(),
         })
     }
 
-    /// Step both CPUs by `n` clock cycles. Returns the number of steps actually taken.
-    /// May return fewer than `n` if the emulator hits an unrecoverable error.
+    /// Step both CPUs by `n` clock cycles, or until the status chosen with
+    /// `set_pause_status` is reached. Returns the number of steps taken.
     pub fn step(&mut self, n: u32) -> u32 {
         use mcu_hw_model::McuHwModel;
+        self.pause.paused = false;
         let mut taken = 0u32;
         for _ in 0..n {
             self.model.step();
@@ -674,12 +702,43 @@ impl McuEmulator {
                         .push(format!("[step {}] {}", self.total_steps, entry));
                 }
             }
+            if self.pause.check(|at| at.is_at(&mut self.model)) {
+                break;
+            }
         }
         // If logging is disabled, drain & discard so the buffer doesn't grow
         if !self.otp_logging_enabled {
             let _ = self.model.take_otp_dai_log();
         }
         taken
+    }
+
+    /// Choose the status that stops `step`: a Caliptra boot status (a
+    /// CPTRA_BOOT_STATUS value), else an MCU ROM checkpoint, else an MCU boot
+    /// milestone bit (the halves of the MCI's FW_FLOW_STATUS). Without any,
+    /// `step` does not stop. Each time the firmware reaches the status, `step`
+    /// returns right after that cycle, with both CPUs stopped, and
+    /// `paused_at_status` returns true; the next `step` carries on. A status
+    /// that is already set does not count.
+    ///
+    /// `mailbox_execute` does not stop at the status.
+    pub fn set_pause_status(
+        &mut self,
+        caliptra: Option<u32>,
+        checkpoint: Option<u16>,
+        milestone: Option<u16>,
+    ) {
+        let status = caliptra
+            .map(McuPauseStatus::Caliptra)
+            .or(checkpoint.map(McuPauseStatus::Checkpoint))
+            .or(milestone.map(McuPauseStatus::Milestone));
+        self.pause.set(status, |at| at.is_at(&mut self.model));
+    }
+
+    /// Whether the last `step` or `step_watching_mailbox` stopped at the
+    /// status chosen with `set_pause_status`. False once another is chosen.
+    pub fn paused_at_status(&self) -> bool {
+        self.pause.paused
     }
 
     /// Get accumulated UART output text since the last call.
@@ -729,8 +788,7 @@ impl McuEmulator {
         const SAMPLE_CYCLES: u32 = 64;
         let mut left = n;
         while left > 0 {
-            let chunk = left.min(SAMPLE_CYCLES);
-            self.step(chunk);
+            let chunk = self.step(left.min(SAMPLE_CYCLES));
             left -= chunk;
             let idle = self
                 .model
@@ -745,6 +803,9 @@ impl McuEmulator {
             } else {
                 0
             };
+            if self.pause.paused {
+                break;
+            }
         }
         self.mailbox_idle_cycles
     }
@@ -1061,11 +1122,65 @@ mod tests {
             .unwrap();
             emu.step(30_000_000);
             assert!(!emu.ready_for_runtime());
-            let mut load = || emu.try_load_firmware(&fw, Some(&soc_manifest), Some(&mcu_fw));
-            load().unwrap();
-            assert!(load().is_err());
+            emu.load_firmware(fw.clone(), Some(soc_manifest.clone()), Some(mcu_fw.clone()))
+                .unwrap();
             emu.step(60_000_000);
+            assert_eq!(emu.boot_error(), None);
             assert!(emu.ready_for_runtime(), "subsystem_mode {subsystem_mode}");
+        }
+    }
+
+    /// `step` stops in the cycle in which the firmware reports the chosen
+    /// status, and carries on from there.
+    #[test]
+    fn test_pause_at_status() {
+        let _guard = EMULATOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let asset = |name| std::fs::read(test_asset(name)).expect(name);
+        for subsystem_mode in [true, false] {
+            let mut emu = CaliptraEmulator::new(
+                &asset("default-rom.bin"),
+                "",
+                "",
+                Some(asset("default-fw.bin")),
+                Some(asset("default-soc-manifest.bin")),
+                "unprovisioned",
+                subsystem_mode,
+                subsystem_mode,
+                Some(asset("default-mcu-runtime.bin")),
+                false,
+                "",
+                false,
+            )
+            .unwrap();
+            crate::boot::tests::check_pause_at_status(&mut emu);
+        }
+
+        let mut emu = McuEmulator::new(
+            &asset("default-rom.bin"),
+            &asset("default-fw.bin"),
+            &asset("default-soc-manifest.bin"),
+            &asset("default-mcu-rom.bin"),
+            &asset("default-mcu-runtime.bin"),
+            false,
+            "",
+        )
+        .unwrap();
+        // In boot order: the MCU ROM's CaliptraBootGoAsserted, Caliptra's
+        // KatComplete and RtReadyForCommands, and the MCU runtime's
+        // FIRMWARE_MAILBOX_READY.
+        for (name, caliptra, checkpoint, milestone) in [
+            ("boot go", None, Some(193), None),
+            ("KATs", Some(387), None, None),
+            ("runtime", Some(0x600), None, None),
+            ("MCU mailbox", None, None, Some(1 << 9)),
+        ] {
+            emu.set_pause_status(caliptra, checkpoint, milestone);
+            while !emu.paused_at_status() {
+                assert!(emu.total_steps() < 150_000_000, "{name} not reached");
+                emu.step(1_000_000);
+                assert_eq!(emu.mcu_exit_status(), None);
+            }
+            assert_eq!(emu.step(1000), 1000, "stopped again at {name}");
         }
     }
 
@@ -1202,7 +1317,6 @@ mod bench {
             false,
         )
         .expect("Failed to create Caliptra emulator");
-        assert_eq!(emu.boot_error(), None);
         let create_s = start.elapsed().as_secs_f64();
         let start = Instant::now();
         let mut uart = String::new();
@@ -1290,7 +1404,6 @@ mod provisioning {
             true,
         )
         .expect("Failed to create Caliptra emulator");
-        assert_eq!(emu.boot_error(), None);
         while !emu
             .model
             .soc_ifc()
@@ -1304,6 +1417,7 @@ mod provisioning {
                 emu.peek_uart_output()
             );
             emu.step(1_000_000);
+            assert_eq!(emu.boot_error(), None);
             let errs = emu.get_error_registers();
             assert!(
                 errs.contains("\"cptra_fw_error_fatal\":\"0x00000000\""),
@@ -1334,7 +1448,7 @@ mod provisioning {
     fn test_no_csr_unless_requested() {
         let rom = std::fs::read(test_asset("default-rom.bin")).expect("default-rom.bin");
         let fw = std::fs::read(test_asset("default-fw.bin")).expect("default-fw.bin");
-        let emu = CaliptraEmulator::new(
+        let mut emu = CaliptraEmulator::new(
             &rom,
             "",
             "",
@@ -1349,6 +1463,8 @@ mod provisioning {
             false,
         )
         .expect("Failed to create Caliptra emulator");
+        emu.step(40_000_000);
+        assert!(emu.ready_for_runtime());
         assert!(emu.idevid_csr_envelope().is_none());
     }
 }

@@ -75,6 +75,7 @@ const btnRun = document.getElementById("btn-run");
 const btnStop = document.getElementById("btn-stop");
 const btnReset = document.getElementById("btn-reset");
 const btnLoadFw = document.getElementById("btn-load-fw");
+const pauseSelect = document.getElementById("pause-at");
 const statusEl = document.getElementById("status");
 const statsEl = document.getElementById("stats");
 const uartOutput = document.getElementById("uart-output");
@@ -533,8 +534,7 @@ updateModeVisibility();
 
 // The IDevID CSR is requested in manufacturing, so select that lifecycle
 // along with it (it can be changed back; the flag works in any lifecycle).
-// The CSR is collected while the emulator is created, before the unlock token
-// could be sent, so the two requests exclude each other.
+// The page offers this or the debug unlock request, one at a time.
 provisioningInput.addEventListener("change", () => {
   if (!provisioningInput.checked) return;
   manufUnlockInput.checked = false;
@@ -616,8 +616,11 @@ let defaultMcuRom = null;
 let defaultMcuRuntime = null;
 let customMcuFw = null;
 let customMcuRom = null;
-let startTime = 0;
+let startTime = 0; // when Run was last pressed, and the cycle count then
+let startCycles = 0;
 let mcuExitReported = false;
+let bootErrorReported = false;
+let csrReported = false;
 
 // Who takes Caliptra's mailbox commands: "unlock" (the ROM, waiting for the
 // manufacturing unlock token), "rom" (the ROM, waiting for firmware) or
@@ -893,6 +896,8 @@ function createEmulator() {
       emulator = null;
     }
     mcuExitReported = false;
+    bootErrorReported = false;
+    csrReported = false;
     stage = "runtime";
 
     if (mode === "mcu") {
@@ -917,9 +922,6 @@ function createEmulator() {
         debugIntentInput.checked,
         fusesJson
       );
-
-      uartOutput.textContent = "";
-      logOutput.textContent = "";
     } else {
       // Caliptra-only mode
       const vendorPk = vendorPkInput.value.trim();
@@ -955,24 +957,16 @@ function createEmulator() {
           stage = "unlock";
         }
       }
-
-      // Caliptra boots while the emulator is created: the ROM runs, and with
-      // firmware the boot carries on until the runtime is loaded. Show what
-      // that printed now, so the ROM's output (the IDevID CSR hand-over
-      // included) can be read, and so the first step afterwards does not
-      // appear to have produced it. A failed boot's output is shown too.
-      uartOutput.textContent = "";
-      logOutput.textContent = "";
-      appendConsole(uartOutput, emulator.get_uart_output());
-      appendConsole(uartOutput, emulator.boot_error());
-      appendConsole(logOutput, emulator.get_log());
     }
 
+    uartOutput.textContent = "";
+    logOutput.textContent = "";
     statsEl.textContent = "";
     setSendDisabled(false);
     updateLoadButton();
     // OTP logging defaults ON in McuEmulator; sync with checkbox state
     emulator.set_otp_logging?.(otpLogEnable.checked);
+    applyPauseStatus();
     updateDisplays();
     setStepButtonsDisabled(false);
     provisioning?.emulatorCreated();
@@ -1001,11 +995,9 @@ function runLoop() {
     } else {
       stillRunning = emulator.step(STEPS_PER_BATCH);
     }
-  } while (stillRunning && performance.now() < deadline);
+  } while (stillRunning && !emulator.paused_at_status() && performance.now() < deadline);
 
-  // Collect output
-  appendConsole(uartOutput, emulator.get_uart_output());
-  appendConsole(logOutput, emulator.get_log());
+  drainOutput();
 
   // Update fuse registers periodically (every ~30 frames)
   fuseUpdateCounter++;
@@ -1017,7 +1009,7 @@ function runLoop() {
   // Update stats
   const steps = Number(emulator.total_steps());
   const elapsed = (performance.now() - startTime) / 1000;
-  const mhz = (steps / elapsed / 1_000_000).toFixed(2);
+  const mhz = ((steps - startCycles) / elapsed / 1_000_000).toFixed(2);
   statsEl.textContent = `${steps.toLocaleString()} cycles · ${elapsed.toFixed(1)} s · ${mhz} MHz`;
 
   // The MCU asks the emulator to exit on a fatal ROM/runtime error. It is
@@ -1028,15 +1020,13 @@ function runLoop() {
     if (exitStatus !== undefined) {
       mcuExitReported = true;
       running = false;
+      setRunButtons(false);
       const hex = "0x" + (exitStatus >>> 0).toString(16).padStart(8, "0");
       const info = lookupError("mcu", hex);
       setStatus(
         `MCU halted: exit status ${hex}${info ? ` (${info.name})` : ""}`,
         "exited"
       );
-      btnRun.disabled = false;
-      btnStop.disabled = true;
-      setStepButtonsDisabled(false);
       updateDisplays();
       return;
     }
@@ -1056,7 +1046,62 @@ function runLoop() {
     return;
   }
 
+  if (emulator.paused_at_status()) {
+    running = false;
+    showPausedAtStatus();
+    return;
+  }
+
   animFrameId = requestAnimationFrame(runLoop);
+}
+
+function startRunLoop() {
+  running = true;
+  animFrameId = requestAnimationFrame(runLoop);
+}
+
+function stopRunLoop() {
+  running = false;
+  cancelAnimationFrame(animFrameId);
+}
+
+// --- Pause at a firmware status ---
+
+let bootStatuses = []; // boot-statuses.json
+
+// Offer the statuses that the firmware of the selected mode reports.
+function updatePauseOptions() {
+  const isMcu = emuModeSelect.value === "mcu";
+  const chosen = pauseSelect.value;
+  pauseSelect.replaceChildren(new Option("None", ""), ...bootStatuses
+    .filter(({ register }) => isMcu || register === "caliptra")
+    .map(({ group, register, statuses }) => {
+      const el = document.createElement("optgroup");
+      el.label = group;
+      el.append(...statuses.map(([name, value]) => {
+        const shown = register === "milestone" ? `bit ${Math.log2(value)}` : `0x${value.toString(16)}`;
+        const option = new Option(`${name} (${shown})`, `${register}:${value}`);
+        option.dataset.name = name;
+        return option;
+      }));
+      return el;
+    }));
+  pauseSelect.value = chosen;
+  if (pauseSelect.selectedIndex < 0) pauseSelect.value = "";
+}
+emuModeSelect.addEventListener("change", updatePauseOptions);
+
+function applyPauseStatus() {
+  const [register, value] = pauseSelect.value.split(":");
+  const at = (r) => (r === register ? Number(value) : undefined);
+  emulator?.set_pause_status(at("caliptra"), at("checkpoint"), at("milestone"));
+}
+pauseSelect.addEventListener("change", applyPauseStatus);
+
+function showPausedAtStatus() {
+  setRunButtons(false);
+  setStatus(`Paused at ${pauseSelect.selectedOptions[0].dataset.name}`, "stopped");
+  updateDisplays();
 }
 
 // The options that are read when the emulator is created.
@@ -1081,21 +1126,10 @@ function updateLoadButton() {
 
 btnLoadFw.addEventListener("click", () => {
   if (!emulator || mailboxBusy || stage !== "rom") return;
-  const status = [statusEl.textContent, statusEl.className.replace(/^status ?/, "")];
-  setStatus("Loading firmware", "running");
-  withRunLoopPaused(async () => {
-    // Let the status show: loading blocks the page for a few seconds.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    try {
-      emulator.load_firmware(getFw(), getSocManifest(), getMcuFw());
-      setStatus(...status);
-    } catch (err) {
-      appendConsole(uartOutput, `[WASM] Loading the firmware failed: ${err}\n`);
-      setStatus("Loading the firmware failed", "exited");
-    }
-    stage = "runtime";
-    drainOutput();
-  });
+  emulator.load_firmware(getFw(), getSocManifest(), getMcuFw());
+  stage = "runtime";
+  updateLoadButton();
+  if (!running) setStatus("Paused: press Run to load the firmware", "stopped");
 });
 
 // Button handlers
@@ -1103,46 +1137,39 @@ const startPaused = document.getElementById("start-paused");
 
 btnRun.addEventListener("click", () => {
   if (running) return;
-
   if (!emulator) {
     if (!createEmulator()) return;
-  }
-
-  // If "Start paused" is checked, create the emulator (already done above) but
-  // don't begin the run loop. Disable the input controls (Run was clicked) but
-  // leave step buttons enabled and let user step through manually.
-  if (startPaused.checked) {
     setBootInputsDisabled(true);
-    setStatus("Paused after boot", "stopped");
-    btnRun.disabled = false;
-    btnStop.disabled = true;
-    setStepButtonsDisabled(false);
-    return;
+    if (startPaused.checked) {
+      setRunButtons(false);
+      setStatus("Paused before the first cycle", "stopped");
+      return;
+    }
   }
-
-  running = true;
-  startTime = performance.now();
+  setRunButtons(true);
   setStatus("Running", "running");
-  btnRun.disabled = true;
-  btnStop.disabled = false;
-  setStepButtonsDisabled(true);
-  setBootInputsDisabled(true);
-
-  animFrameId = requestAnimationFrame(runLoop);
+  startTime = performance.now();
+  startCycles = Number(emulator.total_steps());
+  if (mailboxBusy) {
+    runAfterCommand = true;
+    resumeCommand?.();
+  } else {
+    startRunLoop();
+  }
 });
 
 btnStop.addEventListener("click", () => {
-  running = false;
-  if (animFrameId) {
-    cancelAnimationFrame(animFrameId);
-    animFrameId = null;
-  }
+  runAfterCommand = false;
+  stopRunLoop();
+  setRunButtons(false);
   setStatus("Paused", "stopped");
-  btnRun.disabled = false;
-  btnStop.disabled = true;
-  // Enable manual stepping while paused
-  setStepButtonsDisabled(false);
 });
+
+function setRunButtons(isRunning) {
+  btnRun.disabled = isRunning;
+  btnStop.disabled = !isRunning;
+  setStepButtonsDisabled(isRunning);
+}
 
 // Manual step buttons (active when emulator exists and run loop is not running).
 const stepButtons = document.querySelectorAll(".step-btn");
@@ -1168,11 +1195,10 @@ function manualStep(n) {
         break;
       }
     }
+    if (emulator.paused_at_status()) break;
     remaining -= take;
   }
-  // Drain output and refresh displays
-  appendConsole(uartOutput, emulator.get_uart_output());
-  appendConsole(logOutput, emulator.get_log());
+  drainOutput();
   updateDisplays();
   // Stats
   const steps = Number(emulator.total_steps());
@@ -1185,6 +1211,10 @@ function manualStep(n) {
     );
     btnRun.disabled = true;
     setStepButtonsDisabled(true);
+  } else if (emulator.paused_at_status()) {
+    showPausedAtStatus();
+  } else if (statusEl.classList.contains("stopped")) {
+    setStatus("Paused", "stopped"); // no longer at a status
   }
 }
 
@@ -1196,15 +1226,13 @@ for (const btn of stepButtons) {
 }
 
 btnReset.addEventListener("click", () => {
-  running = false;
-  if (animFrameId) {
-    cancelAnimationFrame(animFrameId);
-    animFrameId = null;
-  }
+  stopRunLoop();
   if (emulator) {
     emulator.free();
     emulator = null;
   }
+  runAfterCommand = false;
+  resumeCommand?.();
   uartOutput.textContent = "";
   logOutput.textContent = "";
   mboxPanel.clear();
@@ -1487,19 +1515,23 @@ function checkStage(cmdId) {
   }
 }
 
-// Step until the runtime takes mailbox commands, if firmware was loaded and is
-// still booting. On 2.0 a command sent earlier leaves the mailbox locked.
+// Step until the runtime takes mailbox commands or, without firmware, until the
+// ROM is done with the mailbox. On 2.0 a command sent to the runtime earlier
+// leaves the mailbox locked.
 // Returns early on a fatal error or after WAIT_LIMIT cycles.
-async function waitForRuntime() {
-  if (stage !== "runtime" || !emulator.ready_for_runtime) return;
-  const STEPS = 200_000;
+async function waitForBoot() {
   const WAIT_LIMIT = 100_000_000;
-  for (let cycles = 0; cycles < WAIT_LIMIT && !emulator.ready_for_runtime(); cycles += STEPS) {
-    if (parseInt(JSON.parse(emulator.get_error_registers()).cptra_fw_error_fatal, 16) !== 0) return;
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    emulator.step(STEPS);
-    drainOutput();
+  const booting = () => (stage === "runtime" ? !emulator.ready_for_runtime() : csrPending());
+  for (let cycles = 0; cycles < WAIT_LIMIT && booting(); cycles += STEPS_PER_POLL) {
+    if (bootErrorReported || parseInt(JSON.parse(emulator.get_error_registers()).cptra_fw_error_fatal, 16) !== 0) return;
+    await stepEmulator(STEPS_PER_POLL);
   }
+}
+
+// Whether the ROM has yet to send the IDevID CSR, for which it needs the
+// mailbox.
+function csrPending() {
+  return emuModeSelect.value !== "mcu" && provisioningInput.checked && !emulator.idevid_csr_envelope();
 }
 
 // Run one mailbox command. On the core emulator this uses the non-blocking
@@ -1510,7 +1542,7 @@ async function waitForRuntime() {
 let mailboxBusy = false;
 async function sendMailbox(cmdId, reqData, onProgress) {
   checkStage(cmdId);
-  await waitForRuntime();
+  await waitForBoot();
   if (!emulator.mailbox_start) {
     const resp = emulator.mailbox_execute(cmdId, reqData);
     return resp == null ? null : new Uint8Array(resp);
@@ -1522,7 +1554,7 @@ async function sendMailbox(cmdId, reqData, onProgress) {
     resp = emulator.mailbox_finish();
   } finally {
     // The firmware finishes some commands after the response is read.
-    emulator.step(STEPS_PER_POLL);
+    await stepEmulator(STEPS_PER_POLL);
     if (stage === "unlock") stage = "rom";
   }
   return resp == null ? null : new Uint8Array(resp);
@@ -1536,29 +1568,50 @@ async function stepWhile(busy, onProgress) {
   while (busy()) {
     const cycles = Number(emulator.total_steps()) - start;
     if (cycles > LIMIT) throw new Error(`no response after ${LIMIT.toLocaleString()} cycles`);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    emulator.step(STEPS_PER_POLL);
-    drainOutput();
+    await stepEmulator(STEPS_PER_POLL);
     onProgress?.(cycles + STEPS_PER_POLL);
   }
 }
 
+// Step the emulator in the next animation frame, while the run loop is stopped
+// for a command. If the emulator stops at the status to pause at, wait for Run.
+// `method` is the emulator's method that steps it; returns what that returns.
+let resumeCommand = null; // ends the wait
+async function stepEmulator(cycles, method = "step") {
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  if (!emulator) throw new Error("the emulator was reset");
+  const result = emulator[method](cycles);
+  drainOutput();
+  if (emulator.paused_at_status()) {
+    showPausedAtStatus();
+    await new Promise((resolve) => { resumeCommand = resolve; });
+    resumeCommand = null;
+    if (!emulator) throw new Error("the emulator was reset");
+  }
+  return result;
+}
+
+// Show what the emulator has put out since the last call.
 function drainOutput() {
   appendConsole(uartOutput, emulator.get_uart_output());
   appendConsole(logOutput, emulator.get_log());
+  if (emuModeSelect.value === "mcu") return;
+  if (!bootErrorReported && emulator.boot_error()) {
+    bootErrorReported = true;
+    appendConsole(uartOutput, emulator.boot_error());
+  }
+  if (!csrReported && provisioning && emulator.idevid_csr_envelope()) {
+    csrReported = true;
+    provisioning.csrReceived();
+  }
 }
 
 // Pause the run loop for the duration of fn() (which steps the emulator
 // itself), then resume it if it was running.
+let runAfterCommand = false;
 async function withRunLoopPaused(fn) {
-  const wasRunning = running;
-  if (wasRunning) {
-    running = false;
-    if (animFrameId) {
-      cancelAnimationFrame(animFrameId);
-      animFrameId = null;
-    }
-  }
+  runAfterCommand = running;
+  stopRunLoop();
   mailboxBusy = true;
   setSendDisabled(true);
   updateLoadButton();
@@ -1572,9 +1625,8 @@ async function withRunLoopPaused(fn) {
     updateLoadButton();
     provisioning?.updateButtons();
     updateDisplays();
-    if (wasRunning) {
-      running = true;
-      animFrameId = requestAnimationFrame(runLoop);
+    if (runAfterCommand) {
+      startRunLoop();
     } else {
       setStepButtonsDisabled(!emulator);
     }
@@ -1633,7 +1685,7 @@ btnMboxSend.addEventListener("click", () => {
     try {
       if (cmdKey === "CM_SHA_HASH") {
         checkStage(CMD_CM_SHA_INIT);
-        await waitForRuntime();
+        await waitForBoot();
         executeCmShaHash(emulator, (text, rows) => {
           mboxPanel.log(text);
           if (rows) mboxPanel.response("CM_SHA commands completed", rows);
@@ -1817,6 +1869,8 @@ async function loadDecoding() {
     if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
     return r.json();
   };
+  bootStatuses = await load("boot-statuses.json");
+  updatePauseOptions();
   responseLayouts = await load("mailbox-responses.json");
   if (RELEASE.startsWith("1.")) return; // no MCU
   mcuResponseLayouts = await load("mcu-mailbox-responses.json");
@@ -1918,6 +1972,7 @@ initProvisioning({
   busy: () => mailboxBusy,
   sendMailbox,
   withRunLoopPaused,
+  stepEmulator,
   drainOutput,
   commandId,
   // Whether the loaded release (and, on 1.x, the picked runtime) has the command.

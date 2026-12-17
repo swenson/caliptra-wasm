@@ -63,6 +63,24 @@ is also where two flows start:
   load the firmware, then send `OCP_LOCK_INITIALIZE_MEK_SECRET`. The MEK
   commands work after that.
 
+**Pause at status**, next to Run, stops the emulator in the cycle in which the
+firmware reports the chosen status: a boot status of the Caliptra ROM, FMC or
+runtime or, in Caliptra + MCU mode, an MCU ROM checkpoint or boot milestone.
+Both processors stop there. The page shows the device's state as usual, and
+you can step single cycles, send a mailbox command or pick the next status
+before you press Run again. Some notes:
+
+- The menu has every status that the firmware in the release's sources
+  report. A plain boot does not reach all of them: the `UpdateReset` statuses,
+  for example, need a firmware update.
+- With **Start paused** ticked, Run stops before the first cycle, and a second
+  press starts the boot.
+- A command sent before the runtime is up runs the boot on first, up to the
+  chosen status.
+- In Caliptra + MCU mode, commands sent from the Caliptra mailbox panel do not
+  stop at a status while they run. The same goes for the `CM_SHA_HASH` helper in
+  both modes.
+
 In Caliptra + MCU mode the **MCU mailbox** panel sends commands to the MCU
 runtime through MCI mailbox 0. The MCU answers some itself (versions,
 certificate chains, attestation evidence) and passes the cryptographic ones on
@@ -285,6 +303,7 @@ runtime, the default Caliptra ROM/FW images, a matching SoC manifest,
 - `mailbox-responses.json` and `mcu-mailbox-responses.json`: each command's
   response layout, which the page decodes responses with.
 - `otp-map.json`: the OTP partitions and fuses.
+- `boot-statuses.json`: the statuses that the page can pause at.
 
 For 1.0 and 1.1 it builds the WASM module, downloads and verifies the releases
 in `firmware.json` (kept in `~/.cache/caliptra-wasm/releases`) and writes the
@@ -326,7 +345,8 @@ before sending changes. After `./build-wasm.sh`:
 # release's firmware defines, each form matches the firmware's request struct,
 # and a few commands work on the default firmware, in the ROM and through the MCU
 # mailbox. It also checks how the page decodes responses, the key vault, the
-# fuse registers and OTP memory. Runs in Node.
+# fuse registers and OTP memory, and that the emulator stops at the statuses the
+# page can pause at. Runs in Node.
 # After moving a pin, a failure here lists the forms to add or change; run it
 # once with --rom-sweep, which also looks for commands the ROM has gained.
 node tests/mailbox-commands-test.mjs   # or --release 2.1, --layouts-only
@@ -335,7 +355,8 @@ node tests/mailbox-commands-test.mjs   # or --release 2.1, --layouts-only
 # release press Run in each mode it has, wait for the boot milestones
 # (Caliptra RT ready; in subsystem mode also the MCU runtime main loop), then
 # keep running 20 s more, failing on any fatal error or MCU halt. It then boots
-# again without firmware and loads it from the page. For 1.1 it
+# again, pausing at a few statuses, and once more without firmware, which it
+# loads from the page. For 1.1 it
 # also boots the oldest ROM and firmware releases through the pickers. Needs
 # Node 22+ and Firefox; no npm packages.
 node tests/browser/boot-test.mjs   # or --release 2.0, --mode mcu, --out DIR

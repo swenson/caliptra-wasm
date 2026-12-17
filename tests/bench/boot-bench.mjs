@@ -116,10 +116,10 @@ function bootCaliptra(mod, dir) {
     false,
   );
   const t1 = performance.now();
-  if (emu.boot_error()) throw new Error(emu.boot_error());
   let uart = "";
   while (!uart.includes("listening for mailbox commands")) {
     if (Number(emu.total_steps()) > MAX_CYCLES) throw new Error(`runtime not ready:\n${uart.slice(-2000)}`);
+    if (emu.boot_error()) throw new Error(emu.boot_error());
     emu.step(CHUNK);
     uart += emu.get_uart_output();
     emu.get_log();

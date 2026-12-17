@@ -200,10 +200,9 @@ async function openEmulator(bidi, context, baseUrl, release, mode, provisioning)
   const st = await bidi.eval(context, `({
     status: ${text("status")},
     lifecycle: document.getElementById("lifecycle").value,
-    prov: ${text("prov-status")},
   })`);
   if (!/^Running/.test(st.status)) throw new Error(`the emulator did not start: ${st.status}`);
-  return st;
+  return st.lifecycle;
 }
 
 const provState = `(() => {
@@ -246,10 +245,10 @@ async function testRelease(bidi, context, baseUrl, release, outDir, pageErrors) 
 
   console.log(`\n=== Caliptra ${release}: Caliptra only, IDevID CSR requested at boot ===`);
   pageErrors.length = 0;
-  const started = await openEmulator(bidi, context, baseUrl, release, "caliptra", true);
-  if (started.lifecycle !== "manufacturing") throw new Error(`${release}: lifecycle is ${started.lifecycle}, expected manufacturing`);
-  if (started.prov !== "IDevID CSR received at boot") throw new Error(`${release}: no IDevID CSR at boot (${started.prov})`);
-  // The ROM ran while the emulator was created; what it printed is shown.
+  const lifecycle = await openEmulator(bidi, context, baseUrl, release, "caliptra", true);
+  if (lifecycle !== "manufacturing") throw new Error(`${release}: lifecycle is ${lifecycle}, expected manufacturing`);
+  await waitFor(bidi, context, `({ status: ${text("prov-status")} })`,
+    (st) => st.status === "IDevID CSR received at boot", "the IDevID CSR", 60);
   const bootUart = await bidi.eval(context, text("uart-output"));
   if (!/\[idev\][^\n]*CSR = [0-9A-F]{64}/.test(bootUart)) {
     throw new Error(`${release}: the UART panel does not show the ROM making the IDevID CSR:\n${tail(bootUart, 1500)}`);

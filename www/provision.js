@@ -104,11 +104,15 @@ function same(a, b) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
+/// Cycles to step between looks at the emulator's state.
+const POLL_CYCLES = 200_000;
+
 /// Sets up the section. `ctx` is the emulator page's side of the bargain:
 ///   emulator()                        the running emulator, or null
 ///   busy()                            a mailbox command is in flight
 ///   sendMailbox(id, request, onProgress)  -> response bytes
 ///   withRunLoopPaused(fn), drainOutput()
+///   stepEmulator(cycles, method)      steps in the next animation frame
 ///   commandId(name), commandAvailable(name)
 ///   makeChecksummedRequest(id, payload), lookupError(source, hex)
 ///   csrHmacKey()                      key of the CSR envelope's tag, or null
@@ -270,18 +274,8 @@ export async function initProvisioning(ctx) {
           throw new Error(`${name} failed: ${explain(e)}`);
         }
         setStatus(`${name}: waiting for the mailbox`, "running");
-        await stepEmulator(2_000_000);
+        for (let i = 0; i < 10; i++) await ctx.stepEmulator(POLL_CYCLES);
       }
-    }
-  }
-
-  // Step the emulator from animation frames, so the page stays responsive.
-  async function stepEmulator(cycles) {
-    const STEPS = 200_000;
-    for (let done = 0; done < cycles; done += STEPS) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      ctx.emulator().step(STEPS);
-      ctx.drainOutput();
     }
   }
 
@@ -290,7 +284,6 @@ export async function initProvisioning(ctx) {
     const emu = ctx.emulator();
     if (!emu.ready_for_runtime) return;
     const LIMIT = 400_000_000;
-    const STEPS = 200_000;
     let cycles = 0;
     while (!emu.ready_for_runtime()) {
       const fatal = JSON.parse(emu.get_error_registers()).cptra_fw_error_fatal;
@@ -300,8 +293,8 @@ export async function initProvisioning(ctx) {
       }
       if (cycles >= LIMIT) throw new Error("the runtime did not start");
       setStatus(`Booting to the runtime: ${(cycles / 1e6).toFixed(1)}M cycles`, "running");
-      await stepEmulator(STEPS);
-      cycles += STEPS;
+      await ctx.stepEmulator(POLL_CYCLES);
+      cycles += POLL_CYCLES;
     }
   }
 
@@ -312,7 +305,6 @@ export async function initProvisioning(ctx) {
   async function waitForMcu() {
     const emu = ctx.emulator();
     if (mcuSettled || !ctx.isMcu() || !emu.step_watching_mailbox) return;
-    const STEPS = 200_000;
     const QUIET = 5_000_000;
     const LIMIT = 300_000_000;
     let cycles = 0;
@@ -320,16 +312,14 @@ export async function initProvisioning(ctx) {
     while (!emu.mcu_rom_boot_complete() && !halted()) {
       if (cycles >= LIMIT) throw new Error("the MCU ROM did not finish booting");
       setStatus(`Waiting for the MCU to boot: ${(cycles / 1e6).toFixed(1)}M cycles`, "running");
-      await stepEmulator(STEPS);
-      cycles += STEPS;
+      await ctx.stepEmulator(POLL_CYCLES);
+      cycles += POLL_CYCLES;
     }
     // If the mailbox never goes quiet, go ahead anyway: commands wait for
     // the lock.
-    for (cycles = 0; cycles < LIMIT && !halted(); cycles += STEPS) {
+    for (cycles = 0; cycles < LIMIT && !halted(); cycles += POLL_CYCLES) {
       setStatus(`Waiting for the MCU to finish with the mailbox: ${(cycles / 1e6).toFixed(1)}M cycles`, "running");
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const quiet = emu.step_watching_mailbox(STEPS);
-      ctx.drainOutput();
+      const quiet = await ctx.stepEmulator(POLL_CYCLES, "step_watching_mailbox");
       if (quiet >= QUIET) break;
     }
     mcuSettled = true;
@@ -648,12 +638,13 @@ export async function initProvisioning(ctx) {
       stored = {};
       mcuSettled = false;
       resetFlow();
-      const envelope = ctx.emulator().idevid_csr_envelope ? ctx.emulator().idevid_csr_envelope() : null;
-      if (envelope) {
-        log(`The ROM handed over the IDevID CSR at boot (${envelope.length} bytes). Step 1 takes it from there.\n`);
-        setStatus("IDevID CSR received at boot", "status-ok");
-      }
       updateButtons();
+    },
+    /// The ROM handed over the IDevID CSR.
+    csrReceived() {
+      const { length } = ctx.emulator().idevid_csr_envelope();
+      log(`The ROM handed over the IDevID CSR at boot (${length} bytes). Step 1 takes it from there.\n`);
+      setStatus("IDevID CSR received at boot", "status-ok");
     },
     /// The emulator was reset.
     emulatorReset() {

@@ -362,6 +362,78 @@ async function checkRomStage(bidi, context, name, release) {
   console.log("  Load firmware ok");
 }
 
+// Pause at statuses picked in the menu: from a paused start, during the boot,
+// and in the middle of a mailbox command, which carries on with Run.
+async function checkPauseAt(bidi, context, name, mode) {
+  const click = (id) => bidi.eval(context, `(document.getElementById("${id}").click(), true)`);
+  const pick = (status) => bidi.eval(context, `(() => {
+    const sel = document.getElementById("pause-at");
+    sel.value = [...sel.options].find((o) => o.textContent.startsWith("${status} ("))?.value ?? "";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    return sel.value !== "";
+  })()`);
+  const expectStatus = async (want) => {
+    let st;
+    for (let i = 0; i < 240; i++) {
+      st = await bidi.eval(context, `({
+        status: document.getElementById("status").textContent,
+        run: !document.getElementById("btn-run").disabled,
+        step: !document.querySelector(".step-btn").disabled,
+        pause: !document.getElementById("btn-stop").disabled,
+      })`);
+      const paused = want !== "Running";
+      if (st.status === want && st.run === paused && st.step === paused && st.pause !== paused) return;
+      await sleep(250);
+    }
+    throw new Error(`${name}: expected the status "${want}", got ${JSON.stringify(st)}`);
+  };
+  const runTo = async (status) => {
+    if (!(await pick(status))) throw new Error(`${name}: ${status} is not offered`);
+    await click("btn-run");
+    await expectStatus(`Paused at ${status}`);
+  };
+
+  await click("btn-reset");
+  await click("start-paused");
+  await click("btn-run");
+  await expectStatus("Paused before the first cycle");
+  await click("start-paused");
+  const statuses = mode === "mcu"
+    ? ["CaliptraBootGoAsserted", "KatStarted", "RtReadyForCommands", "FirmwareBootFlowStarted", "FIRMWARE_MAILBOX_READY"]
+    : ["KatStarted", "LDevIdDerivationComplete", "RtReadyForCommands"];
+  for (const status of statuses) await runTo(status);
+  await pick("RtFipSelfTestStarted");
+  if (mode === "caliptra") {
+    // The self test runs once the command has its response.
+    await bidi.eval(context, `(() => {
+      document.getElementById("mbox-cmd").value = "SELF_TEST_START";
+      document.getElementById("mbox-cmd").dispatchEvent(new Event("change", { bubbles: true }));
+      document.getElementById("btn-mbox-send").click();
+      return true;
+    })()`);
+    await expectStatus("Paused at RtFipSelfTestStarted");
+    await runTo("RtFipSelfTestComplete");
+  }
+  await click("btn-run");
+  await expectStatus("Running");
+  console.log("  pausing at a status ok");
+
+  // A reset ends a command that waits at a status.
+  if (mode === "mcu") return;
+  await click("btn-reset");
+  await pick("KatComplete");
+  await click("start-paused");
+  await click("btn-run");
+  await click("start-paused");
+  await click("btn-mbox-send");
+  await expectStatus("Paused at KatComplete");
+  await click("btn-reset");
+  await pick("RtReadyForCommands");
+  await click("btn-run");
+  await expectStatus("Paused at RtReadyForCommands");
+  await pick("None");
+}
+
 async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, outDir, pageErrors) {
   const { release, mode, picks } = run;
   const spec = MODES[mode];
@@ -480,6 +552,7 @@ async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, out
       if (mode === "mcu") await checkMcuMailboxPanel(bidi, context, name);
       if (mode === "caliptra" && !picks) await checkPqDevId(bidi, context, name);
       await save();
+      await checkPauseAt(bidi, context, name, mode);
       if (mode === "mcu") await checkErrorDecoder(bidi, context, name, release);
       if (mode === "caliptra") await checkRomStage(bidi, context, name, release);
       console.log(`PASS ${name}: booted in ${bootedAt.toFixed(0)}s, stayed up ${settleSecs}s — ${st.stats}`);

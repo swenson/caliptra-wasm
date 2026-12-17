@@ -14,9 +14,9 @@
 #     verifies the official ROM and firmware releases it lists instead, since
 #     1.x is core-only and its firmware does not need building;
 #   * writes build-info.json, error-codes.json, mailbox-commands.json,
-#     mailbox-layouts.json, mailbox-responses.json and, for 2.x,
-#     mcu-mailbox-layouts.json, mcu-mailbox-responses.json and otp-map.json
-#     into www/v<release>/,
+#     mailbox-layouts.json, mailbox-responses.json, boot-statuses.json and,
+#     for 2.x, mcu-mailbox-layouts.json, mcu-mailbox-responses.json and
+#     otp-map.json into www/v<release>/,
 # then builds the test CA (ca/, the same for every release) into www/ca/, and
 # finally writes www/versions.json, which the page reads to offer the
 # releases that were built.
@@ -217,6 +217,7 @@ build_release() {
         ./tools/build-error-codes.py --manifest "$manifest" \
             --caliptra-sw "$caliptra_sw_src/error/src/lib.rs" --mcu-sw none \
             -o "$out/error-codes.json"
+        ./tools/build-boot-statuses.py --caliptra-sw "$caliptra_sw_src" -o "$out/boot-statuses.json"
         ./tools/fetch-firmware.py "$dir/firmware.json" "$out" --cache "$CACHE_ROOT/releases"
         python3 - "$rel" "$caliptra_sw_rev" "$caliptra_sw_url" "$out" <<'PYEOF'
 import json, os, sys
@@ -260,6 +261,8 @@ PYEOF
     ./tools/build-mailbox-layouts.py --release-dir "$dir" --caliptra-sw "$caliptra_sw_src" \
         --mcu-sw "$mcu_sw_src" -o "$out/mcu-mailbox-layouts.json" \
         --responses "$out/mcu-mailbox-responses.json"
+    ./tools/build-boot-statuses.py --caliptra-sw "$caliptra_sw_src" --mcu-sw "$mcu_sw_src" \
+        -o "$out/boot-statuses.json"
     ./tools/build-otp-map.py --mcu-sw "$mcu_sw_src" --hw-rev "$(mcu_hw_rev "$rel")" -o "$out/otp-map.json"
 
     # MCU ROM and runtime. They must come from the same caliptra-mcu-sw rev as
