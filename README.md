@@ -94,7 +94,7 @@ Upstream has not released 2.2: its ROM is at release candidate 1 and its
 firmware is a development build. The menu marks it "(pre-release)", and the
 page opens the newest release that is not a pre-release.
 
-The site has four pages:
+The site has five pages:
 
 - **Emulator** (`www/index.html`): boot Caliptra core alone, or Caliptra + MCU
   in subsystem mode, with UART output, fuse/OTP editing, decoded mailbox
@@ -103,6 +103,8 @@ The site has four pages:
   device's identities (see [Provisioning](#provisioning)).
 - **Test CA** (`www/ca.html`): a certificate authority in the browser, with an
   ML-DSA-87 root and an ECC P-384 root.
+- **Integration tests** (`www/tests.html`): run caliptra-sw's integration tests
+  in the browser. See [Integration tests](#integration-tests).
 - **PK Hash Calculator** (`www/pk-hash.html`): compute vendor/owner PK hashes.
 - **Debug Unlock Calculator** (`www/debug-unlock.html`).
 
@@ -198,6 +200,120 @@ Limits the flows run into, which the page explains when they happen:
   download writes a file, which the browser build cannot do), so it offers
   the public key and TBS method only.
 
+## Integration tests
+
+The **Integration tests** page runs caliptra-sw's own integration tests in the
+browser: the runtime, ROM, FMC, driver, hw-model, `caliptra-test` and FIPS
+suites. Pick a suite and a test and press Run. The page shows the test's
+output and, for a failed test, the panic message, a link to the source line
+and the stack.
+
+The tests come from a caliptra-sw checkout. `tools/build-test-bundle.sh`
+compiles its test binaries, with Rust's test harness, for `wasm32-wasip1` and
+writes a bundle: the binaries, the firmware ELF files that the tests load, and
+`bundle.json`, which lists the tests and names the caliptra-sw commit. A
+bundle has a name, `main` unless you give one:
+
+```sh
+tools/build-test-bundle.sh ~/src/caliptra-sw          # into www/tests/main/
+tools/build-test-bundle.sh ~/src/caliptra-sw pr-123   # into www/tests/pr-123/
+```
+
+The script needs a checkout that builds for wasm32: upstream caliptra-sw
+`main` with
+[chipsalliance/caliptra-sw#4592](https://github.com/chipsalliance/caliptra-sw/pull/4592)
+applied. Without that change, `caliptra-builder` and `caliptra-common` depend
+on crates that do not build for wasm32.
+
+The page lists every test in the binaries, so a new test in caliptra-sw needs
+no change in this repository. How a test runs:
+
+- `www/test-worker.js` runs a test in a Web Worker, because tests step the
+  emulator in a blocking loop.
+- `www/wasi.js` gives the test its arguments, environment, output and files.
+  The files are the bundle's firmware images, which the worker downloads when
+  the test opens them. Some tests load a ROM, FMC or runtime image that was
+  built for that test; it is among those files.
+
+The page's address names the bundle and the test, so a link can open one:
+
+```
+tests.html?build=pr-123&suite=caliptra-runtime::runtime_integration_tests&test=test_boot::test_boot
+```
+
+`suite` is the name that cargo-nextest gives the test binary, and `test` the
+test's name in it. `tools/test-links.py` turns the JUnit report of a CI run
+into such links, for the job's summary.
+
+To run the tests of a bundle without a browser, all of them or those whose
+name contains a word:
+
+```sh
+tools/wasm-test.mjs www/tests/main
+tools/wasm-test.mjs www/tests/main test_aes_gcm_simple
+```
+
+### In another repository's CI
+
+The composite action `actions/build-test-site` runs the script in a GitHub
+Actions job. It writes a directory that any static host can serve, with only
+this page in it: `index.html`, the page's scripts, and the bundle in
+`tests/<name>/`. Pin the action to a commit of this repository:
+
+```yaml
+- uses: swenson/caliptra-wasm/actions/build-test-site@<commit>
+  id: tests
+  with:
+    name: pr-123
+    firmware: /tmp/caliptra-test-firmware
+    junit: /tmp/junit.xml
+    url: https://example.org/tests/
+# The directory is ${{ steps.tests.outputs.site }}.
+```
+
+Every input is optional:
+
+| Input | Meaning | Default |
+| --- | --- | --- |
+| `caliptra-sw` | Path of the caliptra-sw checkout | `.` |
+| `name` | The bundle's name | `main` |
+| `site` | Directory to write to. Bundles with different names can share it | `caliptra-test-site` in the runner's temporary directory |
+| `suites` | Space-separated `package:test-target` pairs to build | The list at the top of `tools/build-test-bundle.sh` |
+| `firmware` | Directory of the firmware ELF files that `cargo run -p caliptra-builder -- --all_elfs DIR` wrote, as caliptra-sw's CI does into `/tmp/caliptra-test-firmware` | `CALIPTRA_PREBUILT_FW_DIR`, or else the action builds them |
+| `junit` and `url` | A cargo-nextest JUnit report of the same commit, and the address that the directory will be served at. With both, the job's summary gets a link to each failed test | None |
+
+- `CALIPTRA_HW_REV`, `CPTRA_CI_ROM_VERSION` and `CPTRA_ROM_TYPE` come from the
+  job's environment, and the tests see the same values in the browser.
+- The action installs Node 22 and caches wasi-sdk and OpenSSL.
+- A pull request to caliptra-sw decides what is in its bundle. A bundle holds
+  data and WebAssembly only, and the page's scripts come from this repository
+  at the pinned commit, so the pull request cannot put a script on the site.
+
+The script writes the same directory without the action when `SITE_DIR` is
+set:
+
+```sh
+SITE_DIR=/tmp/site tools/build-test-bundle.sh ~/src/caliptra-sw pr-123
+```
+
+The **Integration test site** workflow (`.github/workflows/test-site.yml`)
+tests the action. Start it from the Actions tab with a caliptra-sw
+`repository` and `ref`. It builds the directory, runs the AES-GCM and boot
+tests in Node, runs `tests/browser/integration-tests-test.mjs` on it, and
+uploads it as an artifact.
+
+Some notes:
+
+- The script needs x86-64 Linux, rustup, Node 22+, Python 3, make and Perl. It
+  downloads wasi-sdk to build OpenSSL, which the tests use. It builds every
+  firmware image unless `CALIPTRA_PREBUILT_FW_DIR` has them already.
+- Tests that depend on a 64-bit host are left out by their own `cfg`, and
+  Rust's test harness skips `#[should_panic]` tests on wasm.
+- hw-model's `multi_version_tests` are not built. They download released ROM
+  and firmware, and WASI has no network.
+- `build-wasm.sh` does not build a bundle, so the page that
+  `.github/workflows/pages.yml` publishes has no tests to list.
+
 ## Upstream sources
 
 Every release builds from upstream caliptra-sw and, for 2.x, caliptra-mcu-sw.
@@ -267,6 +383,11 @@ directory with its own pins:
   WebCrypto exists only on `localhost` and HTTPS origins.
 - `www/mailbox-commands.js`: the mailbox command IDs and request forms, and
   `www/mcu-mailbox-commands.js`, those of the MCU mailbox.
+- `www/tests.html`, `www/tests-page.js`, `www/test-worker.js`,
+  `www/run-test.js` and `www/wasi.js`: the Integration tests page.
+  `tools/build-test-bundle.sh` builds its bundles, `tools/wasm-test.mjs` runs
+  them in Node, and `actions/build-test-site/` is the action for another
+  repository's CI. See [Integration tests](#integration-tests).
 - `www/`: the shared pages, plus `www/v<release>/` with each release's WASM
   module and default images, and `www/versions.json` listing what was built.
   The site icon's source is `www/favicon.svg`; after editing it, run
@@ -373,6 +494,11 @@ node tests/browser/provisioning-test.mjs   # or --release 2.1, --out DIR
 # Node's crypto. The production token is built only if the ML-DSA library
 # loads from esm.sh.
 node tests/browser/calculators-test.mjs   # or --out DIR
+
+# Browser: the Integration tests page. Needs the bundle that
+# tools/build-test-bundle.sh writes to www/tests/main/, so CI does not run it.
+node tests/browser/integration-tests-test.mjs   # or --out DIR
+TEST_SITE_DIR=/tmp/site node tests/browser/integration-tests-test.mjs   # a site built with SITE_DIR
 ```
 
 CI runs the test CA's tests, the mailbox command test and the three browser

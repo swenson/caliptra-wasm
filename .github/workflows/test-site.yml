@@ -1,0 +1,58 @@
+# Licensed under the Apache-2.0 license
+# Build the integration tests of a caliptra-sw revision with
+# actions/build-test-site, run some of them in Node and in headless Firefox,
+# and keep the site as an artifact.
+name: Integration test site
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: caliptra-sw repository
+        default: chipsalliance/caliptra-sw
+      ref:
+        description: Branch, tag or commit. It must build for wasm32.
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout caliptra-wasm
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caliptra-wasm
+
+      - name: Checkout caliptra-sw
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: caliptra-sw
+
+      - name: Build the site
+        id: site
+        uses: ./caliptra-wasm/actions/build-test-site
+        with:
+          caliptra-sw: caliptra-sw
+
+      - name: Run the AES-GCM and boot tests
+        env:
+          SITE: ${{ steps.site.outputs.site }}
+        run: |
+          caliptra-wasm/tools/wasm-test.mjs "$SITE/tests/main" test_aes_gcm
+          caliptra-wasm/tools/wasm-test.mjs "$SITE/tests/main" test_boot::
+
+      - name: Browser test
+        env:
+          TEST_SITE_DIR: ${{ steps.site.outputs.site }}
+        run: node caliptra-wasm/tests/browser/integration-tests-test.mjs
+
+      - name: Upload the site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caliptra-test-site
+          path: ${{ steps.site.outputs.site }}

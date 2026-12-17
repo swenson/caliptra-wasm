@@ -1,0 +1,96 @@
+# Licensed under the Apache-2.0 license
+name: Build Caliptra integration tests for the browser
+description: >-
+  Compile a caliptra-sw checkout's integration tests to WebAssembly and write
+  a static site that runs them in the browser.
+
+inputs:
+  caliptra-sw:
+    description: Path of the caliptra-sw checkout.
+    default: .
+  name:
+    description: >-
+      The build's name in the page's address (?build=). Letters, digits, "_",
+      "." and "-".
+    default: main
+  site:
+    description: >-
+      Directory to write the site to. Builds with different names can share
+      it. Default: caliptra-test-site in the runner's temporary directory.
+    default: ''
+  suites:
+    description: >-
+      Space-separated package:test-target pairs to build. Default: the list in
+      tools/build-test-bundle.sh.
+    default: ''
+  firmware:
+    description: >-
+      Directory of the firmware ELF files that
+      `cargo run -p caliptra-builder -- --all_elfs` wrote. Default: the
+      CALIPTRA_PREBUILT_FW_DIR variable, or else they are built here.
+    default: ''
+  junit:
+    description: >-
+      A cargo-nextest JUnit report of the same commit. With `url`, the job's
+      summary gets a link to each failed test.
+    default: ''
+  url:
+    description: The address that the site will be served at.
+    default: ''
+
+outputs:
+  site:
+    description: The directory that the site was written to.
+    value: ${{ steps.build.outputs.site }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22
+
+    - name: Name the wasi-sdk and OpenSSL cache
+      id: cache-key
+      shell: bash
+      env:
+        SW_DIR: ${{ inputs.caliptra-sw }}
+      # The script names the wasi-sdk version and Cargo.lock the OpenSSL one.
+      run: |
+        script="$(sha256sum "$GITHUB_ACTION_PATH/../../tools/build-test-bundle.sh" | cut -c1-16)"
+        openssl="$(grep -A1 '^name = "openssl-src"$' "$SW_DIR/Cargo.lock" | sed -n 's/^version = "\(.*\)"$/\1/p')"
+        echo "key=caliptra-wasm-wasi-$script-$openssl" >> "$GITHUB_OUTPUT"
+
+    - name: Cache wasi-sdk and OpenSSL
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/caliptra-wasm/wasi
+        key: ${{ steps.cache-key.outputs.key }}
+
+    - name: Build the tests and the site
+      id: build
+      shell: bash
+      env:
+        SW_DIR: ${{ inputs.caliptra-sw }}
+        NAME: ${{ inputs.name }}
+        SITE_DIR: ${{ inputs.site }}
+        SUITES: ${{ inputs.suites }}
+        FIRMWARE: ${{ inputs.firmware }}
+      run: |
+        export SITE_DIR="${SITE_DIR:-$RUNNER_TEMP/caliptra-test-site}"
+        if [ -n "$FIRMWARE" ]; then
+          export CALIPTRA_PREBUILT_FW_DIR="$FIRMWARE"
+        fi
+        "$GITHUB_ACTION_PATH/../../tools/build-test-bundle.sh" "$SW_DIR" "$NAME"
+        echo "site=$(cd "$SITE_DIR" && pwd)" >> "$GITHUB_OUTPUT"
+
+    - name: Link the failed tests
+      if: inputs.junit != '' && inputs.url != ''
+      shell: bash
+      env:
+        JUNIT: ${{ inputs.junit }}
+        URL: ${{ inputs.url }}
+        BUNDLE: ${{ steps.build.outputs.site }}/tests/${{ inputs.name }}/bundle.json
+      run: |
+        "$GITHUB_ACTION_PATH/../../tools/test-links.py" "$JUNIT" "$BUNDLE" "${URL%/}/" >> "$GITHUB_STEP_SUMMARY"

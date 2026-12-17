@@ -6,6 +6,8 @@
 //
 // Environment:
 //   FIREFOX                 Firefox binary (default: "firefox")
+//   TEST_SITE_DIR           Serve this directory in place of www/: a site that
+//                           tools/build-test-bundle.sh wrote with SITE_DIR.
 //   BROWSER_TEST_PROFILE_DIR  Parent dir for the temporary Firefox profile.
 //                           Defaults to the OS temp dir, or
 //                           ~/snap/firefox/common/tmp for snap Firefox
@@ -20,7 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const WWW = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "www");
+export const WWW = resolve(process.env.TEST_SITE_DIR || join(dirname(fileURLToPath(import.meta.url)), "..", "..", "www"));
 
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 export const tail = (s, n = 3000) => (s.length > n ? "…" + s.slice(-n) : s);
@@ -184,7 +186,7 @@ export class Bidi {
 // errors as they happen.
 export async function withBrowser(fn) {
   if (typeof WebSocket === "undefined") throw new Error("Node 22+ is required (global WebSocket)");
-  if (!existsSync(join(WWW, "versions.json"))) {
+  if (!process.env.TEST_SITE_DIR && !existsSync(join(WWW, "versions.json"))) {
     throw new Error("www/versions.json is missing; run ./build-wasm.sh first");
   }
   const server = await serveWww();

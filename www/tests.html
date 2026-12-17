@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caliptra Integration Tests</title>
+<meta name="description" content="Run caliptra-sw's integration tests in the browser.">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="container narrow">
+    <a class="brand" href="index.html">Caliptra <span class="brand-long">Emulator</span></a>
+    <nav class="site-nav" aria-label="Pages">
+      <a href="index.html">Emulator</a>
+      <a href="ca.html">Test CA</a>
+      <a href="pk-hash.html">PK hash calculator</a>
+      <a href="debug-unlock.html">Debug unlock</a>
+      <a href="tests.html" aria-current="page">Integration tests</a>
+    </nav>
+  </div>
+</header>
+
+<div class="container narrow">
+  <div class="page-head">
+    <h1>Integration tests</h1>
+    <span class="status" id="status" role="status"></span>
+    <p class="lede">
+      The integration tests of caliptra-sw, compiled to WebAssembly from the
+      same source that <code>cargo test</code> builds. Each runs the emulator
+      with the ROM and firmware images that the test asks for, which can be
+      special test images.
+    </p>
+    <span class="build-info" id="build-info">Loading the tests…</span>
+  </div>
+
+  <main class="tool">
+    <section class="card" aria-labelledby="test-title">
+      <div class="card-head">
+        <h2 id="test-title">Test</h2>
+        <span class="hint" id="count"></span>
+      </div>
+      <div class="field-grid">
+        <div class="field">
+          <label for="suite">Suite</label>
+          <select id="suite"></select>
+        </div>
+        <div class="field">
+          <label for="filter">Filter</label>
+          <input type="text" id="filter" placeholder="aes gcm" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="field wide">
+          <label for="test">Test</label>
+          <select id="test"></select>
+          <span class="hint">The page's address follows the test you pick, so you can share it.</span>
+        </div>
+      </div>
+      <div class="check" style="margin: 14px 0">
+        <input type="checkbox" id="trace">
+        <label for="trace">Record a trace</label>
+        <span class="hint">Every program counter and bus access, as a text file. It can be hundreds of megabytes and slows the test down.</span>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="primary" id="btn-run" disabled>Run</button>
+        <button type="button" id="btn-stop" disabled>Stop</button>
+      </div>
+    </section>
+
+    <section class="card" id="failure" aria-labelledby="failure-title" hidden>
+      <div class="card-head">
+        <h2 id="failure-title">Failure</h2>
+        <span class="mono" id="panic-at"></span>
+      </div>
+      <div class="value" id="panic-message"></div>
+      <details class="sub">
+        <summary>Stack</summary>
+        <div class="value" id="stack"></div>
+      </details>
+    </section>
+
+    <section class="card" aria-labelledby="output-title">
+      <div class="card-head">
+        <h2 id="output-title">Output</h2>
+        <a id="trace-link" download="trace.txt" hidden></a>
+      </div>
+      <div class="console uart" id="output" tabindex="0" data-empty="The test's output, with the UART log and mailbox commands."></div>
+      <p class="hint" id="facts"></p>
+    </section>
+  </main>
+</div>
+
+<script type="module" src="tests-page.js"></script>
+</body>
+</html>
