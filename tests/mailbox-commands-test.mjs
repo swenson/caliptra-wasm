@@ -407,6 +407,7 @@ function checkOtp(release, emu) {
   }, "OTP memory");
   expectRows(registers, {
     fuse_runtime_svn: /^3 bits burned: 0–2$/,
+    fuse_ecc_revocation: /revoked: 3$/,
     fuse_idevid_cert_attr: /serial number a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4$/,
   }, "the fuse registers the MCU ROM filled");
   const { blank } = partitions.find((p) => p.name === "vendor_revocations_prod");

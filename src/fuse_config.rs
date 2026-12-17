@@ -34,18 +34,50 @@ fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The bytes of the hex field `name`, which must be `len` long.
+fn parse_hex_field(name: &str, s: &str, len: usize) -> Result<Vec<u8>, String> {
+    let bytes = parse_hex(s).map_err(|e| format!("{name}: {e}"))?;
+    if bytes.len() != len {
+        return Err(format!("{name} must be {len} bytes, got {}", bytes.len()));
+    }
+    Ok(bytes)
+}
+
+fn ecc_revocation(mask: u32) -> Result<U4, String> {
+    U4::try_from(mask).map_err(|()| format!("fuse_ecc_revocation has 4 bits, got {mask:#x}"))
+}
+
+/// A revocation mask as `entry` stores it: each bit repeated `duplication`
+/// times.
+#[cfg(not(feature = "caliptra-1x"))]
+fn revocation_to_otp(entry: &otp_map::FuseEntryInfo, mask: u32) -> Result<u32, String> {
+    let otp_map::FuseLayoutType::LinearOr { bits, duplication } = entry.layout else {
+        return Err(format!(
+            "{}: unsupported layout {:?}",
+            entry.name, entry.layout
+        ));
+    };
+    if mask >> bits != 0 {
+        return Err(format!("{} has {bits} bits, got {mask:#x}", entry.name));
+    }
+    let copies = (1 << duplication) - 1;
+    Ok((0..bits)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .fold(0, |raw, bit| raw | (copies << (bit * duplication))))
+}
+
 /// User-facing configuration of a single fuse value. Fields are stored as
 /// strings (hex/decimal) in JSON to make the UI simple.
 #[derive(Default, Debug, Deserialize)]
 #[serde(default)]
 pub struct FuseConfig {
-    /// PQC key type: 0 = LMS, 1 = MLDSA. (Caliptra fuse_pqc_key_type)
+    /// PQC key type: 1 = ML-DSA, 3 = LMS. (Caliptra fuse_pqc_key_type)
     pub fuse_pqc_key_type: Option<u32>,
     /// 4-bit ECC key revocation mask.
     pub fuse_ecc_revocation: Option<u32>,
-    /// 32-bit LMS key revocation mask.
+    /// 32-bit LMS key revocation mask; OTP holds 16 bits.
     pub fuse_lms_revocation: Option<u32>,
-    /// 32-bit MLDSA key revocation mask.
+    /// 32-bit ML-DSA key revocation mask; OTP holds 4 bits.
     pub fuse_mldsa_revocation: Option<u32>,
     /// Anti-rollback disable bit.
     pub anti_rollback_disable: Option<bool>,
@@ -57,9 +89,10 @@ pub struct FuseConfig {
     pub soc_manifest_svn: Option<[u32; 4]>,
     /// Firmware (runtime) SVN: 4 u32 words (one-hot encoding).
     pub fw_svn: Option<[u32; 4]>,
-    /// IDevID certificate attributes: 96 bytes (24 u32s) hex-encoded.
+    /// IDevID certificate attributes: 96 bytes as hex, in OTP order (each
+    /// word low byte first).
     pub idevid_cert_attr: Option<String>,
-    /// IDevID manufacturer HSM ID: 16 bytes (4 u32s) hex-encoded.
+    /// IDevID manufacturer HSM ID: 16 bytes as hex, in OTP order.
     pub idevid_manuf_hsm_id: Option<String>,
     /// Production debug unlock public key hashes for unlock levels 1-8.
     /// Each entry is a 48-byte (96 hex char) SHA-384 hash.
@@ -73,7 +106,14 @@ impl FuseConfig {
         if trimmed.is_empty() || trimmed == "{}" {
             return Ok(Self::default());
         }
-        serde_json::from_str(trimmed).map_err(|e| format!("FuseConfig JSON parse error: {e}"))
+        let cfg: Self = serde_json::from_str(trimmed)
+            .map_err(|e| format!("FuseConfig JSON parse error: {e}"))?;
+        if let Some(v) = cfg.fuse_pqc_key_type.filter(|v| !matches!(v, 1 | 3)) {
+            return Err(format!(
+                "fuse_pqc_key_type must be 1 (ML-DSA) or 3 (LMS), got {v}"
+            ));
+        }
+        Ok(cfg)
     }
 
     /// Apply this configuration to a Caliptra `Fuses` struct (core mode).
@@ -94,7 +134,7 @@ impl FuseConfig {
         }
         if let Some(v) = self.fuse_ecc_revocation {
             // 1.x calls the vendor ECC key revocation mask key_manifest_pk_hash_mask.
-            fuses.key_manifest_pk_hash_mask = U4::try_from(v).unwrap_or_default();
+            fuses.key_manifest_pk_hash_mask = ecc_revocation(v)?;
         }
         if let Some(v) = self.fuse_lms_revocation {
             fuses.fuse_lms_revocation = v;
@@ -117,7 +157,7 @@ impl FuseConfig {
             fuses.fuse_pqc_key_type = v;
         }
         if let Some(v) = self.fuse_ecc_revocation {
-            fuses.fuse_ecc_revocation = U4::try_from(v).unwrap_or_default();
+            fuses.fuse_ecc_revocation = ecc_revocation(v)?;
         }
         if let Some(v) = self.fuse_lms_revocation {
             fuses.fuse_lms_revocation = v;
@@ -148,30 +188,24 @@ impl FuseConfig {
         idevid_cert_attr: &mut [u32; 24],
         idevid_manuf_hsm_id: &mut [u32; 4],
     ) -> Result<(), String> {
+        // The ROM reads the bytes of each word low byte first, which is also
+        // their order in OTP.
+        let words = |dst: &mut [u32], bytes: Vec<u8>| {
+            for (word, chunk) in dst.iter_mut().zip(bytes.chunks_exact(4)) {
+                *word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+        };
         if let Some(s) = &self.idevid_cert_attr {
-            let bytes = parse_hex(s)?;
-            if bytes.len() != 96 {
-                return Err(format!(
-                    "idevid_cert_attr must be 96 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            for (i, chunk) in bytes.chunks(4).enumerate() {
-                idevid_cert_attr[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            }
+            words(
+                idevid_cert_attr,
+                parse_hex_field("idevid_cert_attr", s, 96)?,
+            );
         }
         if let Some(s) = &self.idevid_manuf_hsm_id {
-            let bytes = parse_hex(s)?;
-            if bytes.len() != 16 {
-                return Err(format!(
-                    "idevid_manuf_hsm_id must be 16 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            for (i, chunk) in bytes.chunks(4).enumerate() {
-                idevid_manuf_hsm_id[i] =
-                    u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            }
+            words(
+                idevid_manuf_hsm_id,
+                parse_hex_field("idevid_manuf_hsm_id", s, 16)?,
+            );
         }
         Ok(())
     }
@@ -179,9 +213,8 @@ impl FuseConfig {
     /// Apply this configuration to OTP bytes (MCU subsystem mode).
     /// Writes to known partition offsets per the fuse register map.
     ///
-    /// Note: `fuse_pqc_key_type` uses the Caliptra convention (0=LMS, 1=MLDSA),
-    /// but the MCU OTP byte uses the inverse encoding (0=MLDSA, 1=LMS). This
-    /// helper translates automatically.
+    /// `fuse_pqc_key_type` is not written here: the MCU model sets that fuse
+    /// from its `vendor_pqc_type` parameter.
     #[cfg(not(feature = "caliptra-1x"))]
     pub fn apply_to_otp(&self, otp: &mut [u8]) -> Result<(), String> {
         // Byte offsets come from the release's generated OTP map; the
@@ -210,51 +243,33 @@ impl FuseConfig {
             otp[anti_rollback..anti_rollback + 4].copy_from_slice(&val.to_le_bytes());
         }
         if let Some(s) = &self.idevid_cert_attr {
-            let bytes = parse_hex(s)?;
-            if bytes.len() != 96 {
-                return Err(format!(
-                    "idevid_cert_attr must be 96 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            otp[cert_attr..cert_attr + 96].copy_from_slice(&bytes);
+            otp[cert_attr..cert_attr + 96].copy_from_slice(&parse_hex_field(
+                "idevid_cert_attr",
+                s,
+                96,
+            )?);
         }
         if let Some(s) = &self.idevid_manuf_hsm_id {
-            let bytes = parse_hex(s)?;
-            if bytes.len() != 16 {
-                return Err(format!(
-                    "idevid_manuf_hsm_id must be 16 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            otp[hsm_id..hsm_id + 16].copy_from_slice(&bytes);
+            otp[hsm_id..hsm_id + 16].copy_from_slice(&parse_hex_field(
+                "idevid_manuf_hsm_id",
+                s,
+                16,
+            )?);
         }
         if let Some(v) = self.soc_stepping_id {
             otp[stepping_id..stepping_id + 4].copy_from_slice(&(v as u32).to_le_bytes());
         }
         if let Some(pks) = &self.prod_debug_unlock_pks {
             for (i, pk_hex) in pks.iter().take(8).enumerate() {
-                let bytes = parse_hex(pk_hex)?;
-                if bytes.len() != 48 {
-                    return Err(format!(
-                        "prod_debug_unlock_pks[{i}] must be 48 bytes, got {}",
-                        bytes.len()
-                    ));
-                }
                 let off = prod_dbg_pks[i];
-                otp[off..off + 48].copy_from_slice(&bytes);
+                otp[off..off + 48].copy_from_slice(&parse_hex_field(
+                    &format!("prod_debug_unlock_pks[{i}]"),
+                    pk_hex,
+                    48,
+                )?);
             }
         }
 
-        // SVN partition (0x3b8): fmc_key_manifest_svn (4; in 2.2,
-        // mcu_runtime_svn (16)) + runtime_svn (16) + soc_manifest_svn (16) +
-        // soc_manifest_max_svn (4)
-        //
-        // NOTE: byte 36 (soc_manifest_max_svn) and bytes 20..36 (soc_manifest_svn)
-        // are overwritten by the MCU model's Otp::new from `soc_manifest_max_svn`
-        // / `soc_manifest_svn` OtpArgs (currently always None from mcu-hw-model
-        // InitParams). Writes here will be clobbered. The fields are kept so
-        // they take effect in core mode (Caliptra Fuses struct).
         let runtime_svn = otp_map::OTP_CPTRA_CORE_RUNTIME_SVN.byte_offset;
         let manifest_svn = otp_map::OTP_CPTRA_CORE_SOC_MANIFEST_SVN.byte_offset;
         let manifest_max_svn = otp_map::OTP_CPTRA_CORE_SOC_MANIFEST_MAX_SVN.byte_offset;
@@ -274,33 +289,26 @@ impl FuseConfig {
             otp[manifest_max_svn..manifest_max_svn + 4].copy_from_slice(&(v as u32).to_le_bytes());
         }
 
-        // VENDOR_HASHES_MANUF (0x420): vendor_pk_hash (48) + pqc_key_type (4)
-        //
-        // NOTE: byte 48 (pqc_key_type) is overwritten by the MCU model based on
-        // its `vendor_pqc_type` init param. The lib.rs constructor derives that
-        // init param from `fuse_pqc_key_type` here. We still write the byte for
-        // completeness in case the model ever stops overriding it.
-        let pqc_key_type = otp_map::OTP_CPTRA_CORE_PQC_KEY_TYPE_0.byte_offset;
-        if let Some(v) = self.fuse_pqc_key_type {
-            // Caliptra: 0=LMS, 1=MLDSA. OTP: 0=MLDSA, 1=LMS.
-            let otp_val: u32 = if v == 1 { 0 } else { 1 };
-            otp[pqc_key_type..pqc_key_type + 4].copy_from_slice(&otp_val.to_le_bytes());
-        }
-
-        // VENDOR_REVOCATIONS_PROD (0x7c0): owner_ecc/lms/mldsa_revocation (4 ea),
-        // then cptra_core_ecc/lms/mldsa_revocation_0..3 (4 bytes each, 36 bytes total).
-        let ecc_rev = otp_map::OTP_CPTRA_CORE_ECC_REVOCATION_0.byte_offset;
-        let lms_rev = otp_map::OTP_CPTRA_CORE_LMS_REVOCATION_0.byte_offset;
-        let mldsa_rev = otp_map::OTP_CPTRA_CORE_MLDSA_REVOCATION_0.byte_offset;
-        // We populate the cptra_core_*_revocation_0 slot for the core fuse fields.
-        if let Some(v) = self.fuse_ecc_revocation {
-            otp[ecc_rev..ecc_rev + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        if let Some(v) = self.fuse_lms_revocation {
-            otp[lms_rev..lms_rev + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        if let Some(v) = self.fuse_mldsa_revocation {
-            otp[mldsa_rev..mldsa_rev + 4].copy_from_slice(&v.to_le_bytes());
+        // The ROM takes the vendor key revocations of the PK hash slot in use,
+        // which is slot 0.
+        for (mask, entry) in [
+            (
+                self.fuse_ecc_revocation,
+                otp_map::OTP_CPTRA_CORE_ECC_REVOCATION_0,
+            ),
+            (
+                self.fuse_lms_revocation,
+                otp_map::OTP_CPTRA_CORE_LMS_REVOCATION_0,
+            ),
+            (
+                self.fuse_mldsa_revocation,
+                otp_map::OTP_CPTRA_CORE_MLDSA_REVOCATION_0,
+            ),
+        ] {
+            if let Some(mask) = mask {
+                let raw = revocation_to_otp(entry, mask)?;
+                otp[entry.byte_offset..entry.byte_offset + 4].copy_from_slice(&raw.to_le_bytes());
+            }
         }
 
         Ok(())
@@ -396,13 +404,66 @@ mod tests {
     #[test]
     #[cfg(not(feature = "caliptra-1x"))]
     fn test_apply_to_otp_vendor_revocations() {
-        let cfg =
-            FuseConfig::from_json(r#"{"fuse_lms_revocation":15,"fuse_mldsa_revocation":255}"#)
-                .unwrap();
+        let word = |otp: &[u8], i: usize| {
+            let off = VENDOR_REVOCATIONS_PARTITION + i * 4;
+            u32::from_le_bytes(otp[off..off + 4].try_into().unwrap())
+        };
+        let cfg = FuseConfig::from_json(
+            r#"{"fuse_ecc_revocation":8,"fuse_lms_revocation":32769,"fuse_mldsa_revocation":5}"#,
+        )
+        .unwrap();
         let mut otp = vec![0u8; 4096];
         cfg.apply_to_otp(&mut otp).unwrap();
-        assert_eq!(otp[VENDOR_REVOCATIONS_PARTITION + 16], 15);
-        assert_eq!(otp[VENDOR_REVOCATIONS_PARTITION + 20], 255);
+        assert_eq!(word(&otp, 3), 0b111_000_000_000);
+        assert_eq!(word(&otp, 4), 0xc000_0003);
+        assert_eq!(word(&otp, 5), 0b000_111_000_111);
+
+        let err = FuseConfig::from_json(r#"{"fuse_mldsa_revocation":16}"#)
+            .unwrap()
+            .apply_to_otp(&mut otp)
+            .unwrap_err();
+        assert!(err.contains("has 4 bits"), "{err}");
+    }
+
+    // The fuse registers get the words that the MCU ROM reads from OTP.
+    #[test]
+    #[cfg(not(feature = "caliptra-1x"))]
+    fn test_idevid_fuses_match_otp() {
+        let hex = |len: u8| (0..len).map(|b| format!("{b:02x}")).collect::<String>();
+        let cfg = FuseConfig {
+            idevid_cert_attr: Some(hex(96)),
+            idevid_manuf_hsm_id: Some(hex(16)),
+            ..Default::default()
+        };
+        let mut fuses = Fuses::default();
+        cfg.apply_to_fuses(&mut fuses).unwrap();
+        let mut otp = vec![0u8; 4096];
+        cfg.apply_to_otp(&mut otp).unwrap();
+        let words = |entry: &otp_map::FuseEntryInfo| {
+            otp[entry.byte_offset..entry.byte_offset + entry.byte_size]
+                .chunks(4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            fuses.idevid_cert_attr[..],
+            words(otp_map::OTP_CPTRA_CORE_IDEVID_CERT_IDEVID_ATTR)
+        );
+        assert_eq!(
+            fuses.idevid_manuf_hsm_id[..],
+            words(otp_map::OTP_CPTRA_CORE_IDEVID_MANUF_HSM_IDENTIFIER)
+        );
+    }
+
+    #[test]
+    fn test_rejects_bad_values() {
+        let err = FuseConfig::from_json(r#"{"fuse_pqc_key_type":0}"#).unwrap_err();
+        assert!(err.contains("must be 1 (ML-DSA) or 3 (LMS)"), "{err}");
+        let err = FuseConfig::from_json(r#"{"fuse_ecc_revocation":16}"#)
+            .unwrap()
+            .apply_to_fuses(&mut Fuses::default())
+            .unwrap_err();
+        assert!(err.contains("has 4 bits"), "{err}");
     }
 
     #[test]

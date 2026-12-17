@@ -175,37 +175,37 @@
         <div class="card-body">
           <p class="note">
             Empty fields keep their defaults. Numeric fields take decimal, or hex
-            with a <code>0x</code> prefix. Byte-string fields take big-endian hex.
-            In Caliptra-only mode the values are loaded into Caliptra's fuse
-            registers; in Caliptra + MCU mode they are written to the matching
-            OTP partition bytes.
+            with a <code>0x</code> prefix. Byte-string fields take hex, in
+            the order that OTP stores the bytes. In Caliptra-only mode the values
+            are loaded into Caliptra's fuse registers; in Caliptra + MCU mode they
+            are written to the matching OTP partition bytes.
           </p>
 
           <div class="field" data-subsystem-only>
             <label class="mono" for="fuse-pqc-key-type">fuse_pqc_key_type</label>
             <select id="fuse-pqc-key-type">
-              <option value="">Default (1 = MLDSA)</option>
-              <option value="0">0 = LMS</option>
-              <option value="1">1 = MLDSA</option>
+              <option value="">Default (1 = ML-DSA)</option>
+              <option value="1">1 = ML-DSA</option>
+              <option value="3">3 = LMS</option>
             </select>
-            <span class="hint">Uses Caliptra's encoding. In Caliptra + MCU mode it is converted to the OTP byte encoding for you.</span>
+            <span class="hint">The type of the vendor's second firmware key. It must match the firmware. In Caliptra + MCU mode it is converted to OTP's encoding for you.</span>
           </div>
 
           <div class="field-grid">
             <div class="field">
               <label class="mono" for="fuse-ecc-revocation">fuse_ecc_revocation</label>
               <input type="text" id="fuse-ecc-revocation" placeholder="0" spellcheck="false">
-              <span class="hint">4-bit mask</span>
+              <span class="hint">4-bit mask. Bit 0 revokes key 0</span>
             </div>
             <div class="field">
               <label class="mono" for="fuse-lms-revocation">fuse_lms_revocation</label>
               <input type="text" id="fuse-lms-revocation" placeholder="0" spellcheck="false">
-              <span class="hint">32-bit mask</span>
+              <span class="hint">32-bit mask. 16 bits in Caliptra + MCU mode</span>
             </div>
             <div class="field" data-subsystem-only>
               <label class="mono" for="fuse-mldsa-revocation">fuse_mldsa_revocation</label>
               <input type="text" id="fuse-mldsa-revocation" placeholder="0" spellcheck="false">
-              <span class="hint">32-bit mask</span>
+              <span class="hint">32-bit mask. 4 bits in Caliptra + MCU mode</span>
             </div>
             <div class="field">
               <label class="mono" for="soc-stepping-id">soc_stepping_id</label>
@@ -232,7 +232,7 @@
           <div class="field">
             <label class="mono" for="idevid-cert-attr">idevid_cert_attr</label>
             <input type="text" id="idevid-cert-attr" placeholder="All zeros" spellcheck="false">
-            <span class="hint">96 bytes as hex (192 characters)</span>
+            <span class="hint">96 bytes as hex (192 characters), each word low byte first</span>
           </div>
           <div class="field">
             <label class="mono" for="idevid-manuf-hsm-id">idevid_manuf_hsm_id</label>

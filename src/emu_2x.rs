@@ -584,18 +584,14 @@ impl McuEmulator {
             + mcu_registers_generated::fuses::LIFE_CYCLE_BYTE_SIZE;
         let mut otp = vec![0u8; otp_size];
 
-        // Apply user-supplied fuse overrides. (Note: a few bytes — pqc_key_type
-        // at OTP[0x420+48] and soc_manifest_max_svn at OTP[0x3b8+36] — are
-        // overwritten by the model's Otp::new from vendor_pqc_type init param;
-        // those are routed via init_params below to take effect.)
+        // Apply user-supplied fuse overrides. The PQC key type goes in through
+        // init_params below.
         fuse_config
             .apply_to_otp(&mut otp)
             .map_err(|e| JsValue::from_str(&e))?;
 
-        // Determine vendor_pqc_type for init_params from FuseConfig (defaults to MLDSA).
-        // Caliptra fuse convention: 0 = LMS, 1 = MLDSA.
         let vendor_pqc_type = match fuse_config.fuse_pqc_key_type {
-            Some(0) => caliptra_image_types::FwVerificationPqcKeyType::LMS,
+            Some(3) => caliptra_image_types::FwVerificationPqcKeyType::LMS,
             _ => caliptra_image_types::FwVerificationPqcKeyType::MLDSA,
         };
 
