@@ -19,6 +19,8 @@ import {
   ROM_ONLY_COMMANDS,
   romCommands,
 } from "./mailbox-commands.js";
+import { decodeFuses, decodeKeyVault, decodeOtp, decodeResponse, toHex } from "./decode.js";
+import { showFuses, showKeyVault, showOtp, showResponse } from "./views.js";
 import { MCU_COMMAND_GROUPS, MCU_COMMANDS, mcuFieldsFor, packMcuPayload } from "./mcu-mailbox-commands.js";
 
 let init, CaliptraEmulator, McuEmulator, fwPkHashes, csrHmacKey;
@@ -79,7 +81,7 @@ const uartOutput = document.getElementById("uart-output");
 const logOutput = document.getElementById("log-output");
 const mboxCmdSelect = document.getElementById("mbox-cmd");
 const btnMboxSend = document.getElementById("btn-mbox-send");
-const mboxResponse = document.getElementById("mbox-response");
+const mboxPanel = mailboxPanel("mbox");
 const mboxParams = document.getElementById("mbox-params");
 const mboxShaAlgo = document.getElementById("mbox-sha-algo");
 const mboxShaInput = document.getElementById("mbox-sha-input");
@@ -91,11 +93,11 @@ const btnMcuMboxSend = document.getElementById("btn-mcu-mbox-send");
 const mcuMboxFormFields = document.getElementById("mcu-mbox-form-fields");
 const mcuMboxRawInput = document.getElementById("mcu-mbox-raw-input");
 const mcuMboxPayload = document.getElementById("mcu-mbox-payload");
-const mcuMboxResponse = document.getElementById("mcu-mbox-response");
+const mcuMboxPanel = mailboxPanel("mcu-mbox");
 const fuseRegisters = document.getElementById("fuse-registers");
 const otpPanel = document.getElementById("otp-panel");
 const otpMemory = document.getElementById("otp-memory");
-const btnRefreshOtp = document.getElementById("btn-refresh-otp");
+const otpRaw = document.getElementById("otp-raw");
 const otpLogPanel = document.getElementById("otp-log-panel");
 const otpLogEnable = document.getElementById("otp-log-enable");
 const otpLogOutput = document.getElementById("otp-log-output");
@@ -205,15 +207,12 @@ function lookupError(source, hex) {
 }
 
 function formatErrorEntry(source, label, val) {
-  if (!val || val === "0x00000000" || val === 0) return null;
-  const hexStr = typeof val === "number"
-    ? "0x" + (val >>> 0).toString(16).padStart(8, "0")
-    : val;
-  const info = lookupError(source, hexStr);
+  if (!val || val === "0x00000000") return null;
+  const info = lookupError(source, val);
   if (info) {
-    return `${label}: ${hexStr}\n  ${info.name}\n  ${info.desc}`;
+    return `${label}: ${val}\n  ${info.name}\n  ${info.desc}`;
   }
-  return `${label}: ${hexStr}\n  (unknown error code)`;
+  return `${label}: ${val}\n  (unknown error code)`;
 }
 
 // Display error decoder panel (called whenever errors might have changed).
@@ -972,14 +971,9 @@ function createEmulator() {
     statsEl.textContent = "";
     setSendDisabled(false);
     updateLoadButton();
-    updateFuseDisplay();
-    if (emuModeSelect.value === "mcu") {
-      renderOtpMemory();
-      // OTP logging defaults ON in McuEmulator; sync with checkbox state
-      emulator.set_otp_logging(otpLogEnable.checked);
-    }
-    updateErrorDecoder();
-    updateKeyvaultDisplay();
+    // OTP logging defaults ON in McuEmulator; sync with checkbox state
+    emulator.set_otp_logging?.(otpLogEnable.checked);
+    updateDisplays();
     setStepButtonsDisabled(false);
     provisioning?.emulatorCreated();
     return true;
@@ -1017,10 +1011,7 @@ function runLoop() {
   fuseUpdateCounter++;
   if (fuseUpdateCounter >= 30) {
     fuseUpdateCounter = 0;
-    updateFuseDisplay();
-    updateErrorDecoder();
-    updateKeyvaultDisplay();
-    if (isMcu) updateOtpLog();
+    updateDisplays();
   }
 
   // Update stats
@@ -1046,10 +1037,7 @@ function runLoop() {
       btnRun.disabled = false;
       btnStop.disabled = true;
       setStepButtonsDisabled(false);
-      updateFuseDisplay();
-      updateErrorDecoder();
-      updateKeyvaultDisplay();
-      updateOtpLog();
+      updateDisplays();
       return;
     }
   }
@@ -1064,9 +1052,7 @@ function runLoop() {
     btnRun.disabled = true;
     btnStop.disabled = true;
     setStepButtonsDisabled(true);
-    updateFuseDisplay();
-    updateErrorDecoder();
-    updateKeyvaultDisplay();
+    updateDisplays();
     return;
   }
 
@@ -1187,9 +1173,7 @@ function manualStep(n) {
   // Drain output and refresh displays
   appendConsole(uartOutput, emulator.get_uart_output());
   appendConsole(logOutput, emulator.get_log());
-  if (isMcu) updateOtpLog();
-  updateFuseDisplay();
-  updateErrorDecoder();
+  updateDisplays();
   // Stats
   const steps = Number(emulator.total_steps());
   statsEl.textContent = `${steps.toLocaleString()} cycles · stepping manually`;
@@ -1223,16 +1207,17 @@ btnReset.addEventListener("click", () => {
   }
   uartOutput.textContent = "";
   logOutput.textContent = "";
-  mboxResponse.textContent = "";
-  mcuMboxResponse.textContent = "";
+  mboxPanel.clear();
+  mcuMboxPanel.clear();
   statsEl.textContent = "";
-  fuseRegisters.textContent = "Start the emulator to read the fuse registers.";
-  otpMemory.textContent = "Start the emulator in subsystem mode to see OTP memory.";
+  fuseRegisters.replaceChildren();
+  otpMemory.replaceChildren();
+  shown.clear();
   otpLogOutput.textContent = "";
   otpLogEnable.checked = true;
   errorDecoder.hidden = true;
   errorDecoder.textContent = "";
-  keyvaultDisplay.textContent = "Start the emulator to see the key vault.";
+  keyvaultDisplay.replaceChildren();
   setStatus("Ready", "");
   btnRun.disabled = false;
   btnStop.disabled = true;
@@ -1258,173 +1243,43 @@ function setStatus(text, className) {
   statusEl.className = "status" + (className ? " " + className : "");
 }
 
-// --- Fuse Register Display ---
+// --- Key vault, fuse registers and OTP memory ---
 
-function updateFuseDisplay() {
+// What each view shows, as text: a view is drawn again only when its data
+// changes, so that a selection or scroll position in it lasts.
+const shown = new Map();
+
+function updateView(container, data, draw) {
+  if (shown.get(container) === data) return;
+  shown.set(container, data);
+  try {
+    draw(data);
+  } catch (e) {
+    container.textContent = `Could not show this: ${e}`;
+  }
+}
+
+function updateOtp() {
+  if (!otpMap) return;
+  const memory = emulator.get_otp_memory();
+  updateView(otpMemory, `${otpRaw.checked} ${toHex(memory)}`,
+    () => showOtp(otpMemory, decodeOtp(otpMap, memory), otpRaw.checked));
+}
+
+function updateDisplays() {
   if (!emulator) return;
-  try {
-    const json = emulator.get_fuse_registers();
-    const regs = JSON.parse(json);
-    let text = "";
-    for (const [name, val] of Object.entries(regs)) {
-      text += `${name}: ${val}\n`;
-    }
-    fuseRegisters.textContent = text || "(no fuse registers)";
-  } catch (e) {
-    fuseRegisters.textContent = "Could not read the fuse registers: " + e;
+  updateErrorDecoder();
+  updateView(fuseRegisters, emulator.get_fuse_registers(),
+    (json) => showFuses(fuseRegisters, decodeFuses(json, RELEASE)));
+  updateView(keyvaultDisplay, emulator.get_keyvault(),
+    (json) => showKeyVault(keyvaultDisplay, decodeKeyVault(json, RELEASE)));
+  if (emuModeSelect.value === "mcu") {
+    updateOtp();
+    updateOtpLog();
   }
 }
 
-// --- KeyVault Display ---
-
-// KV_CONTROL bitfield layout:
-//   bit 0: WRITE_LOCK, bit 1: USE_LOCK, bit 2: CLEAR
-//   bits 9-16: USAGE (8 bits), bits 17-20: LAST_DWORD (4 bits)
-function decodeKeyControl(ctrlHex) {
-  const v = parseInt(ctrlHex, 16) >>> 0;
-  const writeLock = (v >> 0) & 1;
-  const useLock = (v >> 1) & 1;
-  const clear = (v >> 2) & 1;
-  const usage = (v >> 9) & 0xff;
-  const lastDword = (v >> 17) & 0xf;
-  // Key usage (destination) bits; 1.x has SHA where 2.x has the ML-DSA seed,
-  // and no AES.
-  const usageNames = RELEASE.startsWith("1.")
-    ? ["hmac_key", "hmac_data", "sha_data", "ecc_priv_key", "ecc_key_gen_seed", "ecc_data", "rsvd", "rsvd"]
-    : ["hmac_key", "hmac_data", "mldsa_seed", "ecc_priv_key", "ecc_key_gen_seed", "ecc_data", "aes_key", "rsvd"];
-  const usageList = [];
-  for (let i = 0; i < 8; i++) {
-    if (usage & (1 << i)) usageList.push(usageNames[i]);
-  }
-  const flags = [];
-  if (writeLock) flags.push("WRITE_LOCK");
-  if (useLock) flags.push("USE_LOCK");
-  if (clear) flags.push("CLEAR");
-  return {
-    writeLock, useLock, clear, usage, lastDword,
-    flagsStr: flags.length > 0 ? flags.join("|") : "-",
-    usageStr: usageList.length > 0 ? usageList.join(",") : "-",
-  };
-}
-
-function isAllZero(hex) {
-  return /^0+$/.test(hex);
-}
-
-function formatKeyHex(hex, lastDword) {
-  // Show only the active portion (lastDword+1 dwords = 4*(lastDword+1) bytes).
-  // 0xf last_dword in reset state means full 64 bytes; otherwise active region.
-  const activeBytes = (lastDword + 1) * 4;
-  const active = hex.slice(0, activeBytes * 2);
-  const inactive = hex.slice(activeBytes * 2);
-  // Group into 8-byte chunks for readability
-  const groupHex = s => s.match(/.{1,16}/g)?.join(" ") || "";
-  if (inactive.length === 0) return groupHex(active);
-  return groupHex(active) + (inactive.length > 0 ? " │ " + groupHex(inactive) : "");
-}
-
-function updateKeyvaultDisplay() {
-  if (!emulator) return;
-  let snap;
-  try {
-    snap = JSON.parse(emulator.get_keyvault());
-  } catch (e) {
-    keyvaultDisplay.textContent = "Could not read the key vault: " + e;
-    return;
-  }
-  // 2.x has 24 keys of 64 bytes; 1.x has 32 keys of 48 bytes.
-  const keyCount = snap.keys.length;
-  const keyBytes = keyCount ? snap.keys[0].length / 2 : 0;
-  let text = `=== KEYS (${keyCount} × ${keyBytes} bytes) ===\n`;
-  for (let i = 0; i < keyCount; i++) {
-    const ctrl = decodeKeyControl(snap.key_control[i]);
-    const keyHex = snap.keys[i];
-    const empty = isAllZero(keyHex);
-    const tag = empty ? "(empty)" : formatKeyHex(keyHex, ctrl.lastDword);
-    text += `Key ${String(i).padStart(2)}: [ctrl=${snap.key_control[i]} flags=${ctrl.flagsStr} usage=${ctrl.usageStr} last_dword=${ctrl.lastDword}]\n`;
-    text += `         ${tag}\n`;
-  }
-  text += "\n=== PCRs (32 × 48 bytes) ===\n";
-  for (let i = 0; i < 32; i++) {
-    const ctrl = snap.pcr_control[i];
-    const ctrlV = parseInt(ctrl, 16) >>> 0;
-    const flags = [];
-    if (ctrlV & 1) flags.push("LOCK");
-    if (ctrlV & 2) flags.push("CLEAR");
-    const flagsStr = flags.length > 0 ? flags.join("|") : "-";
-    const pcrHex = snap.pcrs[i];
-    const empty = isAllZero(pcrHex);
-    const groupHex = s => s.match(/.{1,16}/g)?.join(" ") || "";
-    text += `PCR ${String(i).padStart(2)}: [ctrl=${ctrl} ${flagsStr}] ${empty ? "(empty)" : groupHex(pcrHex)}\n`;
-  }
-  keyvaultDisplay.textContent = text;
-}
-
-// --- OTP Memory Viewer ---
-
-const OTP_PARTITIONS = [
-  { name: "SW_TEST_UNLOCK",            offset: 0x000, size: 0x048 },
-  { name: "SECRET_MANUF",              offset: 0x048, size: 0x050 },
-  { name: "SECRET_PROD_0",             offset: 0x098, size: 0x018 },
-  { name: "SECRET_PROD_1",             offset: 0x0b0, size: 0x018 },
-  { name: "SECRET_PROD_2",             offset: 0x0c8, size: 0x018 },
-  { name: "SECRET_PROD_3",             offset: 0x0e0, size: 0x018 },
-  { name: "SW_MANUF",                  offset: 0x0f8, size: 0x208 },
-  { name: "SECRET_LC_TRANSITION",      offset: 0x300, size: 0x0b8 },
-  { name: "SVN",                       offset: 0x3b8, size: 0x028 },
-  { name: "VENDOR_TEST",               offset: 0x3e0, size: 0x040 },
-  { name: "VENDOR_HASHES_MANUF",       offset: 0x420, size: 0x040 },
-  { name: "VENDOR_HASHES_PROD",        offset: 0x460, size: 0x360 },
-  { name: "VENDOR_REVOCATIONS_PROD",   offset: 0x7c0, size: 0x0d8 },
-  { name: "VENDOR_SECRET_PROD",        offset: 0x898, size: 0x210 },
-  { name: "VENDOR_NON_SECRET_PROD",    offset: 0xaa8, size: 0x208 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_0", offset: 0xcb0, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_1", offset: 0xce0, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_2", offset: 0xd10, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_3", offset: 0xd40, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_4", offset: 0xd70, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_5", offset: 0xda0, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_6", offset: 0xdd0, size: 0x030 },
-  { name: "CPTRA_SS_LOCK_HEK_PROD_7", offset: 0xe00, size: 0x030 },
-  { name: "LIFE_CYCLE",                offset: 0xe30, size: 0x058 },
-];
-
-function getPartitionForOffset(offset) {
-  for (const p of OTP_PARTITIONS) {
-    if (offset >= p.offset && offset < p.offset + p.size) return p.name;
-  }
-  return null;
-}
-
-function renderOtpMemory() {
-  if (!emulator || emuModeSelect.value !== "mcu") return;
-  try {
-    const bytes = emulator.get_otp_memory();
-    let text = "";
-    let currentPartition = null;
-    for (let i = 0; i < bytes.length; i += 16) {
-      const part = getPartitionForOffset(i);
-      if (part !== currentPartition) {
-        currentPartition = part;
-        if (i > 0) text += "\n";
-        text += `=== ${part || "UNKNOWN"} (0x${i.toString(16).padStart(4, "0")}) ===\n`;
-      }
-      let hex = "";
-      let ascii = "";
-      for (let j = 0; j < 16 && i + j < bytes.length; j++) {
-        const b = bytes[i + j];
-        hex += b.toString(16).padStart(2, "0") + " ";
-        ascii += (b >= 0x20 && b < 0x7f) ? String.fromCharCode(b) : ".";
-      }
-      text += `0x${i.toString(16).padStart(4, "0")}: ${hex.padEnd(48)}  ${ascii}\n`;
-    }
-    otpMemory.textContent = text || "(empty OTP)";
-  } catch (e) {
-    otpMemory.textContent = "Could not read OTP memory: " + e;
-  }
-}
-
-btnRefreshOtp.addEventListener("click", renderOtpMemory);
+otpRaw.addEventListener("change", updateDisplays);
 
 // --- OTP DAI Log ---
 
@@ -1485,8 +1340,9 @@ function makeCmShaFinalReq(context, inputBytes) {
   return makeChecksummedRequest(CMD_CM_SHA_FINAL, payload);
 }
 
-// Execute CM SHA INIT→(UPDATE)*→FINAL and return formatted result
-function executeCmShaHash(emu) {
+// Execute CM SHA INIT→(UPDATE)*→FINAL. Calls show(text) with the log, then
+// show(text, rows) with the digest if it succeeded.
+function executeCmShaHash(emu, show) {
   const hashAlgo = parseInt(mboxShaAlgo.value);
   const algoName = hashAlgo === 1 ? "SHA-384" : "SHA-512";
   const digestLen = hashAlgo === 1 ? 48 : 64;
@@ -1511,14 +1367,14 @@ function executeCmShaHash(emu) {
   if (initResp == null || initResp.length < 8 + CM_SHA_CONTEXT_SIZE) {
     s += `  ✗ INIT failed (got ${initResp ? initResp.length : 0} bytes)\n`;
     if (initResp) s += formatRawResponse(new Uint8Array(initResp));
-    return s;
+    return show(s);
   }
   const initBuf = new Uint8Array(initResp);
   s += formatRawResponse(initBuf);
   const initFips = readU32LE(initBuf, 4);
   if (initFips !== 0) {
     s += `  ✗ INIT fips_status: ${initFips}\n`;
-    return s;
+    return show(s);
   }
   let context = initBuf.slice(8, 8 + CM_SHA_CONTEXT_SIZE);
   s += `  ✓ INIT OK\n\n`;
@@ -1532,7 +1388,7 @@ function executeCmShaHash(emu) {
     if (updateResp == null || updateResp.length < 8 + CM_SHA_CONTEXT_SIZE) {
       s += `  ✗ UPDATE failed\n`;
       if (updateResp) s += formatRawResponse(new Uint8Array(updateResp));
-      return s;
+      return show(s);
     }
     const updateBuf = new Uint8Array(updateResp);
     s += formatRawResponse(updateBuf);
@@ -1549,23 +1405,20 @@ function executeCmShaHash(emu) {
   if (finalResp == null || finalResp.length < 12) {
     s += `  ✗ FINAL failed (got ${finalResp ? finalResp.length : 0} bytes)\n`;
     if (finalResp) s += formatRawResponse(new Uint8Array(finalResp));
-    return s;
+    return show(s);
   }
   const finalBuf = new Uint8Array(finalResp);
   s += formatRawResponse(finalBuf);
   const finalFips = readU32LE(finalBuf, 4);
   if (finalFips !== 0) {
     s += `  ✗ FINAL fips_status: ${finalFips}\n`;
-    return s;
+    return show(s);
   }
   // Response: [chksum:4][fips_status:4][data_len:4][hash:...]
   const dataLen = readU32LE(finalBuf, 8);
   const hash = finalBuf.slice(12, 12 + Math.min(dataLen, digestLen));
-  s += `  ✓ FINAL OK\n\n`;
-  s += `  ${algoName} digest (${hash.length} bytes):\n`;
-  s += `  ${hexBytes(hash, 0, hash.length)}\n`;
-
-  return s;
+  s += `  ✓ FINAL OK\n`;
+  show(s, [{ name: `${algoName} digest`, text: toHex(hash), note: `${hash.length} bytes` }]);
 }
 
 function readU32LE(buf, offset) {
@@ -1577,165 +1430,6 @@ function readU32LE(buf, offset) {
   ) >>> 0;
 }
 
-function hexBytes(buf, offset, len) {
-  return Array.from(buf.slice(offset, offset + len))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function hexU32BE(words, offset, count) {
-  let s = "";
-  for (let i = 0; i < count; i++) {
-    s += words[i + offset].toString(16).padStart(8, "0");
-  }
-  return s;
-}
-
-function readU32LEArray(buf, offset, count) {
-  const result = [];
-  for (let i = 0; i < count; i++) {
-    result.push(readU32LE(buf, offset + i * 4));
-  }
-  return result;
-}
-
-function formatRespHeader(buf) {
-  const chksum = readU32LE(buf, 0);
-  const fipsStatus = readU32LE(buf, 4);
-  return `  chksum:      0x${chksum.toString(16).padStart(8, "0")}\n` +
-         `  fips_status: ${fipsStatus === 0 ? "APPROVED (0)" : fipsStatus}\n`;
-}
-
-function formatFwInfoResp(buf) {
-  if (buf.length < 8) return "Error: response too short";
-  let s = "FwInfoResp:\n" + formatRespHeader(buf);
-  if (buf.length < 196) {
-    s += `  (truncated — got ${buf.length} bytes, expected ≥196)\n`;
-    s += `  raw: ${hexBytes(buf, 8, buf.length - 8)}\n`;
-    return s;
-  }
-  let off = 8;
-  s += `  pl0_pauser:              ${readU32LE(buf, off)}\n`; off += 4;
-  s += `  fw_svn:                  ${readU32LE(buf, off)}\n`; off += 4;
-  s += `  min_fw_svn:              ${readU32LE(buf, off)}\n`; off += 4;
-  s += `  cold_boot_fw_svn:        ${readU32LE(buf, off)}\n`; off += 4;
-  s += `  attestation_disabled:    ${readU32LE(buf, off)}\n`; off += 4;
-  s += `  rom_revision:            ${hexBytes(buf, off, 20)}\n`; off += 20;
-  s += `  fmc_revision:            ${hexBytes(buf, off, 20)}\n`; off += 20;
-  s += `  runtime_revision:        ${hexBytes(buf, off, 20)}\n`; off += 20;
-  const romDigest = readU32LEArray(buf, off, 8); off += 32;
-  s += `  rom_sha256_digest:       ${hexU32BE(romDigest, 0, 8)}\n`;
-  const fmcDigest = readU32LEArray(buf, off, 12); off += 48;
-  s += `  fmc_sha384_digest:       ${hexU32BE(fmcDigest, 0, 12)}\n`;
-  const rtDigest = readU32LEArray(buf, off, 12); off += 48;
-  s += `  runtime_sha384_digest:   ${hexU32BE(rtDigest, 0, 12)}\n`;
-  const ownerPk = readU32LEArray(buf, off, 12); off += 48;
-  s += `  owner_pub_key_hash:      ${hexU32BE(ownerPk, 0, 12)}\n`;
-  const authmanDigest = readU32LEArray(buf, off, 12); off += 48;
-  s += `  authman_sha384_digest:   ${hexU32BE(authmanDigest, 0, 12)}\n`;
-  s += `  most_recent_fw_error:    0x${readU32LE(buf, off).toString(16).padStart(8, "0")}\n`;
-  return s;
-}
-
-function formatFipsVersionResp(buf) {
-  if (buf.length < 8) return "Error: response too short";
-  let s = "FipsVersionResp:\n" + formatRespHeader(buf);
-  if (buf.length < 32) {
-    s += `  (truncated — got ${buf.length} bytes)\n`;
-    return s;
-  }
-  let off = 8;
-  s += `  mode:     ${readU32LE(buf, off)}\n`; off += 4;
-  const rev0 = readU32LE(buf, off); off += 4;
-  const rev1 = readU32LE(buf, off); off += 4;
-  const rev2 = readU32LE(buf, off); off += 4;
-  s += `  fips_rev: [${rev0}, ${rev1}, ${rev2}]\n`;
-  const nameBytes = buf.slice(off, off + 12);
-  const name = new TextDecoder().decode(nameBytes).replace(/\0+$/, "");
-  s += `  name:     "${name}"\n`;
-  return s;
-}
-
-function formatCapabilitiesResp(buf) {
-  if (buf.length < 8) return "Error: response too short";
-  let s = "CapabilitiesResp:\n" + formatRespHeader(buf);
-  if (buf.length < 24) {
-    s += `  (truncated — got ${buf.length} bytes)\n`;
-    return s;
-  }
-  s += `  capabilities: ${hexBytes(buf, 8, 16)}\n`;
-  return s;
-}
-
-// Custom formatters keyed by command ID
-// Size-prefixed response: hdr (8 bytes), data_size (u32), data.
-function sizedData(buf) {
-  if (buf.length < 12) return null;
-  const size = buf[8] | (buf[9] << 8) | (buf[10] << 16) | (buf[11] << 24);
-  return buf.slice(12, 12 + Math.min(size >>> 0, buf.length - 12));
-}
-
-function toHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function toPem(label, der) {
-  let b64 = "";
-  for (let i = 0; i < der.length; i += 0x8000) b64 += String.fromCharCode(...der.slice(i, i + 0x8000));
-  b64 = btoa(b64).match(/.{1,64}/g).join("\n");
-  return `-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`;
-}
-
-// Decoders that also offer the result as a file: return {text, downloads}.
-const NAMED_FORMATTERS = {
-  GET_PQ_INFO: (buf) => {
-    const key = buf.slice(8, 8 + 2592);
-    return {
-      text: `PQ.DevID ML-DSA-87 public key (${key.length} bytes):\n${toHex(key)}\n`,
-      downloads: [{ name: "pq-devid-public-key.bin", bytes: key }],
-    };
-  },
-  GET_PQ_CSR: (buf) => {
-    const der = sizedData(buf);
-    return {
-      text: `PQ.DevID CSR (${der.length} bytes, DER):\n${toPem("CERTIFICATE REQUEST", der)}`,
-      downloads: [{ name: "pq-devid.csr.der", bytes: der }],
-    };
-  },
-  GET_ATTESTED_PQ_CSR: (buf) => {
-    const token = sizedData(buf);
-    return {
-      text: `Attested CSR EAT (${token.length} bytes, CWT-tagged COSE_Sign1):\n${toHex(token)}\n`,
-      downloads: [{ name: "pq-devid-attested-csr.cbor", bytes: token }],
-    };
-  },
-  GET_PQ_CERT: (buf) => {
-    const der = sizedData(buf);
-    return {
-      text: `PQ.DevID certificate (${der.length} bytes, DER):\n${toPem("CERTIFICATE", der)}`,
-      downloads: [{ name: "pq-devid.crt.der", bytes: der }],
-    };
-  },
-};
-
-function showDownloads(container, downloads) {
-  container.replaceChildren();
-  for (const d of downloads || []) {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([d.bytes], { type: "application/octet-stream" }));
-    a.download = d.name;
-    a.textContent = `Download ${d.name}`;
-    a.className = "download";
-    container.appendChild(a);
-  }
-}
-
-const CUSTOM_FORMATTERS = {
-  0x494E464F: formatFwInfoResp,
-  0x46505652: formatFipsVersionResp,
-  0x43415053: formatCapabilitiesResp,
-};
-
 // Raw request/response display helpers
 function formatRawRequest(reqBuf) {
   const n = reqBuf.length;
@@ -1745,7 +1439,7 @@ function formatRawRequest(reqBuf) {
     s += `  chksum: 0x${chksum.toString(16).padStart(8, "0")}\n`;
   }
   if (n > 4) {
-    s += `  payload: ${hexBytes(reqBuf, 4, n - 4)}\n`;
+    s += `  payload: ${toHex(reqBuf.slice(4))}\n`;
   }
   return s;
 }
@@ -1765,7 +1459,7 @@ function formatRawResponse(respBuf) {
     s += `  fips_status: ${fips === 0 ? "APPROVED (0)" : `0x${fips.toString(16).padStart(8, "0")} (${fips})`}\n`;
   }
   if (n > 8) {
-    s += `  data: ${hexBytes(respBuf, 8, n - 8)}\n`;
+    s += `  data: ${toHex(respBuf.slice(8))}\n`;
   }
   return s;
 }
@@ -1877,9 +1571,7 @@ async function withRunLoopPaused(fn) {
     setSendDisabled(!emulator);
     updateLoadButton();
     provisioning?.updateButtons();
-    updateFuseDisplay();
-    updateErrorDecoder();
-    updateKeyvaultDisplay();
+    updateDisplays();
     if (wasRunning) {
       running = true;
       animFrameId = requestAnimationFrame(runLoop);
@@ -1889,34 +1581,71 @@ async function withRunLoopPaused(fn) {
   }
 }
 
-const mboxDownloads = document.getElementById("mbox-downloads");
+// A mailbox panel's output: a message, the decoded response, and the log with
+// the raw request and response.
+function mailboxPanel(prefix) {
+  const [message, decoded, log] = ["message", "decoded", "response"].map((id) => document.getElementById(`${prefix}-${id}`));
+  const show = (text, kind) => {
+    message.textContent = text;
+    message.className = `status status-${kind}`;
+  };
+  return {
+    clear() {
+      show("", "");
+      showResponse(decoded, []);
+      log.textContent = "";
+    },
+    log(text) { log.append(text); },
+    progress(cycles) { show(`Running… ${cycles.toLocaleString()} cycles`, "warn"); },
+    response(text, rows) {
+      show(text, "ok");
+      showResponse(decoded, rows);
+    },
+    error(text) {
+      show(text, "err");
+      log.append(`Error: ${text}\n`);
+    },
+  };
+}
+
+// An error, with the name of the Caliptra error code in it.
+function errorText(err) {
+  const text = String(err.message ?? err);
+  const code = text.match(/MailboxCmdFailed\((\d+)\)|Mailbox cmd failed: (0x[0-9a-f]+)/i);
+  if (!code) return text;
+  const hex = "0x" + Number(code[1] ?? code[2]).toString(16).padStart(8, "0");
+  const info = lookupError("caliptra", hex);
+  return `Caliptra error ${hex}${info ? ` ${info.name}: ${info.desc}` : ""}`;
+}
+
+// The rows of the response to a command, for views.js.
+function responseRows(layouts, cmdKey, id, resp) {
+  const layout = Object.values(layouts).find((l) => l.id === id) ?? layouts[cmdKey];
+  return decodeResponse(cmdKey, layout, resp, (hex) => lookupError("caliptra", hex));
+}
 
 btnMboxSend.addEventListener("click", () => {
-  if (!emulator) {
-    mboxResponse.textContent = "Error: no emulator instance";
-    return;
-  }
-  if (mailboxBusy) return;
+  if (!emulator || mailboxBusy) return;
   const cmdKey = mboxCmdSelect.value;
-  showDownloads(mboxDownloads, []);
+  mboxPanel.clear();
 
   withRunLoopPaused(async () => {
     try {
       if (cmdKey === "CM_SHA_HASH") {
         checkStage(CMD_CM_SHA_INIT);
         await waitForRuntime();
-        mboxResponse.textContent = executeCmShaHash(emulator);
+        executeCmShaHash(emulator, (text, rows) => {
+          mboxPanel.log(text);
+          if (rows) mboxPanel.response("CM_SHA commands completed", rows);
+          else mboxPanel.error("a CM_SHA command failed");
+        });
         drainOutput();
         return;
       }
       const cmd = COMMAND_INFO[cmdKey];
-      if (!cmd) {
-        mboxResponse.textContent = `Unknown command: ${cmdKey}`;
-        return;
-      }
       const id = commandId(cmdKey);
       checkStage(id);
-      let output = `Sending ${cmdKey} (0x${id.toString(16).padStart(8, "0")})...\n\n`;
+      mboxPanel.log(`Sending ${cmdKey} (0x${id.toString(16).padStart(8, "0")})...\n\n`);
 
       // Build request
       let reqData;
@@ -1935,11 +1664,10 @@ btnMboxSend.addEventListener("click", () => {
           if (field.type !== "sha-acc") continue;
           const message = parseHex(values[field.name]);
           emulator.sha_acc_hash_sha384(message);
-          output += `Hashed the ${message.length}-byte message in the SHA accelerator (SHA-384)\n\n`;
+          mboxPanel.log(`Hashed the ${message.length}-byte message in the SHA accelerator (SHA-384)\n\n`);
         }
       }
-      output += (cmd.rawImage ? `Request: firmware image (${reqData.length} bytes)\n` : formatRawRequest(reqData)) + "\n";
-      mboxResponse.textContent = output;
+      mboxPanel.log((cmd.rawImage ? `Request: firmware image (${reqData.length} bytes)\n` : formatRawRequest(reqData)) + "\n");
 
       // Auto-set debug unlock request bits for debug unlock commands
       if (id === 0x50445552 || id === 0x50445554) {
@@ -1948,34 +1676,20 @@ btnMboxSend.addEventListener("click", () => {
         emulator.set_manuf_dbg_unlock_req(true);
       }
 
-      const buf = await sendMailbox(id, reqData, (cycles) => {
-        mboxResponse.textContent = output + `Running… ${cycles.toLocaleString()} cycles\n`;
-      });
+      const buf = await sendMailbox(id, reqData, mboxPanel.progress);
+      let result = buf ? `${cmdKey}: ${buf.length}-byte response` : `${cmdKey} succeeded without a response`;
       if (cmdKey === "MANUF_DEBUG_UNLOCK_REQ_TOKEN" && emulator.manuf_dbg_unlock_success) {
-        output += `Debug unlock ${emulator.manuf_dbg_unlock_success() ? "succeeded" : "failed"}\n\n`;
+        result = `Debug unlock ${emulator.manuf_dbg_unlock_success() ? "succeeded" : "failed"}`;
+        mboxPanel.log(`${result}\n\n`);
       }
-      if (buf == null) {
-        output += "Response: (no data returned)\n";
-      } else {
-        output += formatRawResponse(buf);
-        const named = NAMED_FORMATTERS[cmdKey];
-        const formatter = CUSTOM_FORMATTERS[id];
-        if (named) {
-          const r = named(buf);
-          output += "\n--- Decoded ---\n" + r.text;
-          showDownloads(mboxDownloads, r.downloads);
-        } else if (formatter) {
-          output += "\n--- Decoded ---\n" + formatter(buf);
-        }
-      }
-      mboxResponse.textContent = output;
+      mboxPanel.log(formatRawResponse(buf));
+      mboxPanel.response(result, responseRows(responseLayouts, cmdKey, id, buf));
       drainOutput();
     } catch (err) {
-      mboxResponse.textContent += `Error: ${err}\n`;
-      if (stage === "runtime" && ROM_ONLY_COMMANDS.has(cmdKey)) {
-        mboxResponse.textContent += "Only the ROM takes this command. Reset and tick Stop before loading firmware " +
-          "under Boot options (Caliptra only mode).\n";
-      }
+      const romOnly = stage === "runtime" && ROM_ONLY_COMMANDS.has(cmdKey)
+        ? ". Only the ROM takes this command. Reset and tick Stop before loading firmware under Boot options (Caliptra only mode)."
+        : "";
+      mboxPanel.error(errorText(err) + romOnly);
     }
   });
 });
@@ -1983,9 +1697,9 @@ btnMboxSend.addEventListener("click", () => {
 // Why the MCU failed a command. The mailbox gives no reason, but the firmware
 // prints the error of a command that was passed on to Caliptra.
 function mcuFailureReason(uart) {
-  if (uart.includes("Unable to lock mailbox")) return "Caliptra's mailbox is in use. Try again later.\n";
-  const code = uart.match(/MailboxCmdFailed\((\d+)\)|Mailbox cmd failed: (0x[0-9a-f]+)/);
-  return code ? formatErrorEntry("caliptra", "Caliptra error", Number(code[1] ?? code[2])) + "\n" : "";
+  if (uart.includes("Unable to lock mailbox")) return ". Caliptra's mailbox is in use. Try again later.";
+  const text = errorText(uart);
+  return text === uart ? "" : `. ${text}`;
 }
 
 // stepWhile for the MCU, which answers nothing once it has halted.
@@ -1998,30 +1712,27 @@ btnMcuMboxSend.addEventListener("click", () => {
   if (!emulator || mailboxBusy) return;
   const cmdKey = mcuMboxCmdSelect.value;
   const { id } = MCU_COMMANDS[cmdKey];
-  let output = `Sending ${cmdKey} (0x${id.toString(16).padStart(8, "0")})...\n\n`;
+  mcuMboxPanel.clear();
+  mcuMboxPanel.log(`Sending ${cmdKey} (0x${id.toString(16).padStart(8, "0")})...\n\n`);
   withRunLoopPaused(async () => {
     let uartStart = uartOutput.textContent.length;
     try {
       const request = makeChecksummedRequest(id, mcuInputIsRaw()
         ? parseHex(mcuMboxPayload.value)
         : packMcuPayload(RELEASE, cmdKey, formValues(mcuMboxFormFields)));
-      output += formatRawRequest(request) + "\n";
-      mcuMboxResponse.textContent = output + "Waiting for the MCU runtime…\n";
-      await stepMcuWhile(() => !emulator.mcu_mailbox_ready());
+      mcuMboxPanel.log(formatRawRequest(request) + "\n");
+      await stepMcuWhile(() => !emulator.mcu_mailbox_ready(), mcuMboxPanel.progress);
       if (cmdKey.startsWith("MC_PROD_DEBUG_UNLOCK")) emulator.set_prod_dbg_unlock_req(true);
 
       uartStart = uartOutput.textContent.length;
       emulator.mcu_mailbox_start(id, request);
-      await stepMcuWhile(() => emulator.mcu_mailbox_busy(), (cycles) => {
-        mcuMboxResponse.textContent = output + `Running… ${cycles.toLocaleString()} cycles\n`;
-      });
+      await stepMcuWhile(() => emulator.mcu_mailbox_busy(), mcuMboxPanel.progress);
       const resp = emulator.mcu_mailbox_finish();
-      output += formatRawResponse(resp);
-      if (cmdKey === "MC_FIRMWARE_VERSION") output += `  version: ${new TextDecoder().decode(sizedData(resp))}\n`;
+      mcuMboxPanel.log(formatRawResponse(resp));
+      mcuMboxPanel.response(`${cmdKey}: ${resp.length}-byte response`, responseRows(mcuResponseLayouts, cmdKey, id, resp));
     } catch (err) {
-      output += `Error: ${err.message ?? err}\n${mcuFailureReason(uartOutput.textContent.slice(uartStart))}`;
+      mcuMboxPanel.error(errorText(err) + mcuFailureReason(uartOutput.textContent.slice(uartStart)));
     }
-    mcuMboxResponse.textContent = output;
   });
 });
 
@@ -2032,6 +1743,9 @@ btnMcuMboxSend.addEventListener("click", () => {
 // matches a list entry by name, or else by its 2.x ID (1.x renamed some
 // commands, and gave some same-named ML-DSA commands different IDs).
 let releaseCommandLists = {}; // release -> {name: id}
+let responseLayouts = {}; // the loaded release's responses, by command name
+let mcuResponseLayouts = {};
+let otpMap = null;
 let runtimeCommandList = null; // {name: id} for the picked 1.x runtime, if known
 
 function byName(idToName) {
@@ -2096,6 +1810,20 @@ function annotateMailboxCommands() {
   provisioning?.refresh();
 }
 
+// The tables that decode the loaded release's data.
+async function loadDecoding() {
+  const load = async (file) => {
+    const r = await fetch(ASSETS + file);
+    if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
+    return r.json();
+  };
+  responseLayouts = await load("mailbox-responses.json");
+  if (RELEASE.startsWith("1.")) return; // no MCU
+  mcuResponseLayouts = await load("mcu-mailbox-responses.json");
+  otpMap = await load("otp-map.json");
+  updateDisplays();
+}
+
 async function loadMailboxCommandLists() {
   await Promise.all(RELEASES.releases.map(async (rel) => {
     try {
@@ -2113,7 +1841,6 @@ async function loadMailboxCommandLists() {
 const pqCard = document.getElementById("pq-card");
 const pqStatus = document.getElementById("pq-status");
 const pqOutput = document.getElementById("pq-output");
-const pqDownloads = document.getElementById("pq-downloads");
 const pqSeed = document.getElementById("pq-seed");
 const pqButtons = ["pq-provision", "pq-info", "pq-csr", "pq-attested"].map((id) => document.getElementById(id));
 pqSeed.value = "5a".repeat(32);
@@ -2142,7 +1869,7 @@ async function runPqStep(label, cmdKey, payload) {
   }
   if (mailboxBusy) return;
   for (const b of pqButtons) b.disabled = true;
-  showDownloads(pqDownloads, []);
+  showResponse(pqOutput, []);
   const id = commandId(cmdKey);
   try {
     await withRunLoopPaused(async () => {
@@ -2153,21 +1880,12 @@ async function runPqStep(label, cmdKey, payload) {
       });
       const cycles = pqStatus.textContent.split(": ")[1] || "";
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
-      const named = NAMED_FORMATTERS[cmdKey];
-      if (named && buf) {
-        const r = named(buf);
-        pqOutput.textContent = r.text;
-        showDownloads(pqDownloads, r.downloads);
-      } else {
-        pqOutput.textContent = `${cmdKey} succeeded.\n`;
-      }
+      showResponse(pqOutput, responseRows(responseLayouts, cmdKey, id, buf));
       pqStatus.textContent = `${label}: done (${cycles}, ${secs} s)`;
       pqStatus.className = "status status-ok";
     });
   } catch (err) {
-    const code = String(err).match(/MailboxCmdFailed\((\d+)\)/);
-    const info = code && lookupError("caliptra", "0x" + (Number(code[1]) >>> 0).toString(16).padStart(8, "0"));
-    pqOutput.textContent = `${cmdKey} failed: ${err}${info ? `\n${info.name}: ${info.desc}` : ""}\n`;
+    pqOutput.textContent = `${cmdKey} failed: ${errorText(err)}`;
     pqStatus.textContent = `${label}: failed`;
     pqStatus.className = "status status-err";
   } finally {
@@ -2216,6 +1934,7 @@ initProvisioning({
   if (emulator) provisioning.updateButtons();
 });
 
+loadDecoding().catch((e) => console.warn("Failed to load the decoding tables:", e));
 startup().then(loadMailboxCommandLists);
 
 // Render initial form fields for the default selected command

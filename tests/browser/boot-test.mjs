@@ -175,8 +175,9 @@ async function pickReleases(bidi, context, picks) {
 }
 
 // Pick a command in the Mailbox panel, fill in its form (or the raw payload),
-// press Send and wait for a response that matches `done`. `panel` is the prefix
-// of the panel's element IDs: "mbox", or "mcu-mbox" for the MCU mailbox.
+// press Send and wait for a decoded response or error that matches `done`.
+// `panel` is the prefix of the panel's element IDs: "mbox", or "mcu-mbox" for
+// the MCU mailbox.
 async function sendFromPanel(bidi, context, name, cmd, { panel = "mbox", values = {}, raw = null, done }) {
   await bidi.eval(context, `(() => {
     const mode = document.querySelector('input[name="${panel}-input-mode"][value="${raw === null ? "form" : "raw"}"]');
@@ -196,7 +197,11 @@ async function sendFromPanel(bidi, context, name, cmd, { panel = "mbox", values 
   let out = "";
   for (let i = 0; i < 60; i++) {
     await sleep(500);
-    out = await bidi.eval(context, `document.getElementById("${panel}-response").textContent`);
+    out = await bidi.eval(context, `[
+      document.getElementById("${panel}-message").textContent,
+      ...[...document.querySelectorAll("#${panel}-decoded tbody tr")].map((row) => [...row.cells].map((c) => c.innerText).join(": ")),
+      document.getElementById("${panel}-response").textContent,
+    ].join("\\n")`);
     if (done.test(out)) {
       console.log(`  mailbox ${cmd} ok`);
       return;
@@ -210,14 +215,16 @@ async function sendFromPanel(bidi, context, name, cmd, { panel = "mbox", values 
 // form, a value that is too long for its field, and a bare firmware image.
 async function checkMailboxPanel(bidi, context, name, release) {
   const send = (cmd, opts) => sendFromPanel(bidi, context, name, cmd, opts);
-  await send("VERSION", { done: /--- Decoded ---/ });
+  await send("VERSION", { done: /^fips_status: 0\s+approved$[^]*^name: Caliptra RTM/m });
+  await send("FW_INFO", { done: /^attestation_disabled: 0\s+no$/m });
   if (release.startsWith("1.")) {
     // An all-zero key and signature: the hash is taken, the command fails.
-    await send("ECDSA384_VERIFY", { values: { message: "616263" }, done: /Hashed the 3-byte message[^]*Error: Mailbox error/ });
+    await send("ECDSA384_VERIFY", { values: { message: "616263" }, done: /Hashed the 3-byte message[^]*Error: Caliptra error 0x0005000f DRIVER_ECC384_SCALAR_RANGE_CHECK_FAILED/ });
   } else {
-    await send("CM_KEY_GEN", { values: { key_usage: "2", key_size: "0x20" }, done: /Response \(136 bytes\)/ });
+    await send("CM_KEY_GEN", { values: { key_usage: "2", key_size: "0x20" }, done: /^cmk: [0-9a-f]{256}\s+128 bytes/m });
     await send("CM_IMPORT", { values: { input: "00".repeat(65) }, done: /Error: input is 65 bytes; this command takes at most 64/ });
-    await send("FIRMWARE_VERIFY", { raw: "00".repeat(64), done: /Request: firmware image \(64 bytes\)[^]*(Response|Error: Mailbox error)/ });
+    await send("GET_LDEV_ECC384_CERT", { done: /^data: -----BEGIN CERTIFICATE-----[^]*Download get-ldev-ecc384-cert-data\.der/m });
+    await send("FIRMWARE_VERIFY", { raw: "00".repeat(64), done: /Request: firmware image \(64 bytes\)[^]*(Response|Error: (Mailbox|Caliptra) error)/ });
   }
 }
 
@@ -225,9 +232,27 @@ async function checkMailboxPanel(bidi, context, name, release) {
 // rejects.
 async function checkMcuMailboxPanel(bidi, context, name) {
   const send = (cmd, opts) => sendFromPanel(bidi, context, name, cmd, { panel: "mcu-mbox", ...opts });
-  await send("MC_FIRMWARE_VERSION", { values: { index: "1" }, done: /version: \d+\.\d+\.\d+/ });
+  await send("MC_FIRMWARE_VERSION", { values: { index: "1" }, done: /^version: \d+\.\d+\.\d+/m });
   await send("MC_AUTHORIZED_COMMAND", { raw: "4343414d", done: /Response \(60 bytes\)/ });
   await send("MC_DELETE", { done: /Error: MCU mailbox error[^]*RUNTIME_DRIVER_AES_INVALID_TAG/ });
+}
+
+// The key vault, fuse register and OTP views must show the booted device.
+async function checkViews(bidi, context, name, mode) {
+  const text = (id) => bidi.eval(context, `document.getElementById("${id}").textContent`);
+  const expectView = async (id, want) => {
+    const got = await text(id);
+    for (const re of want) if (!re.test(got)) throw new Error(`${name}: #${id} lacks ${re}:\n${got.slice(0, 600)}`);
+  };
+  await expectView("keyvault-display", [/ECC private key/, /HMAC key (HMAC|SHA|ML-DSA|ECC) /, /48 bytes/, /Runtime, journey/, /Empty: /]);
+  await expectView("fuse-registers", [/pk_hash[0-9a-f]{96}/, /none revoked/]);
+  if (mode === "mcu") {
+    await expectView("otp-memory", [/vendor_pk_hash_0[0-9a-f]{96}/, /vendor_hashes_manuf programmed 0x/, /Blank: cptra_core_uds_seed/]);
+    await bidi.eval(context, `(document.getElementById("otp-raw").click(), true)`);
+    await expectView("otp-memory", [/0x0000: (00 ){16}/]);
+    await bidi.eval(context, `(document.getElementById("otp-raw").click(), true)`);
+  }
+  console.log("  key vault, fuse and OTP views ok");
 }
 
 // On releases with the PQ.DevID card enabled (1.x runtime 1.3+), provision
@@ -240,7 +265,7 @@ async function checkPqDevId(bidi, context, name) {
   if (!card.shown || !card.enabled) return;
   const steps = [
     ["pq-provision", "Provision seed", null],
-    ["pq-info", "Public key", (out) => /public key \(2592 bytes\)/.test(out)],
+    ["pq-info", "Public key", (out) => /pq_pub_key[0-9a-f]{5184}/.test(out)],
     ["pq-csr", "CSR", (out) => /BEGIN CERTIFICATE REQUEST/.test(out)],
   ];
   for (const [button, label, check] of steps) {
@@ -251,7 +276,7 @@ async function checkPqDevId(bidi, context, name) {
       const st = await bidi.eval(context, `({
         status: document.getElementById("pq-status").textContent,
         output: document.getElementById("pq-output").textContent,
-        downloads: document.querySelectorAll("#pq-downloads a").length,
+        downloads: document.querySelectorAll("#pq-output a").length,
       })`);
       if (st.status.endsWith("failed")) throw new Error(`${name}: PQ.DevID ${label} failed:\n${st.output}`);
       if (st.status.startsWith(`${label}: done`)) {
@@ -321,7 +346,7 @@ async function checkRomStage(bidi, context, name, release) {
     await send("MANUF_DEBUG_UNLOCK_REQ_TOKEN", { done: /Debug unlock succeeded/ });
   }
   await expectButton("enabled", "in the ROM");
-  await send("VERSION", { done: /--- Decoded ---/ });
+  await send("VERSION", { done: /^name: Caliptra RTM/m });
   if (subsystem) await send("CM_SHA", { done: /Response \(\d+ bytes\)/ });
   await send("FW_INFO", { done: /Error: the ROM does not take this command/ });
   await bidi.eval(context, `(document.getElementById("btn-load-fw").click(), true)`);
@@ -331,7 +356,7 @@ async function checkRomStage(bidi, context, name, release) {
     if (i === 120) throw new Error(`${name}: Load firmware did not finish`);
   }
   await send("FW_INFO", { done: /Response \(\d+ bytes\)/ });
-  if (subsystem) await send("CM_SHA", { done: /Error: Mailbox error[^]*Only the ROM takes this command/ });
+  if (subsystem) await send("CM_SHA", { done: /RUNTIME_UNIMPLEMENTED_COMMAND[^]*Only the ROM takes this command/ });
   const decoder = await bidi.eval(context, `document.getElementById("error-decoder").textContent`);
   if (/fw_error_fatal/.test(decoder)) throw new Error(`${name}: fatal error after Load firmware:\n${decoder}`);
   console.log("  Load firmware ok");
@@ -450,6 +475,7 @@ async function runMode(bidi, context, baseUrl, run, timeoutSecs, settleSecs, out
     // mailbox commands after the main loop starts, and a failure there halts
     // the MCU (caught above via the status and UART checks).
     if (bootedAt !== null && elapsed - bootedAt >= settleSecs) {
+      await checkViews(bidi, context, name, mode);
       await checkMailboxPanel(bidi, context, name, release);
       if (mode === "mcu") await checkMcuMailboxPanel(bidi, context, name);
       if (mode === "caliptra" && !picks) await checkPqDevId(bidi, context, name);

@@ -79,9 +79,10 @@ page opens the newest release that is not a pre-release.
 The site has four pages:
 
 - **Emulator** (`www/index.html`): boot Caliptra core alone, or Caliptra + MCU
-  in subsystem mode, with UART output, fuse/OTP editing, a KeyVault viewer, an
-  OTP DAI log, a fatal-error decoder, and a Provisioning section that certifies
-  the device's identities (see [Provisioning](#provisioning)).
+  in subsystem mode, with UART output, fuse/OTP editing, decoded mailbox
+  responses, views of the key vault, fuse registers and OTP memory, an OTP DAI
+  log, a fatal-error decoder, and a Provisioning section that certifies the
+  device's identities (see [Provisioning](#provisioning)).
 - **Test CA** (`www/ca.html`): a certificate authority in the browser, with an
   ML-DSA-87 root and an ECC P-384 root.
 - **PK Hash Calculator** (`www/pk-hash.html`): compute vendor/owner PK hashes.
@@ -277,12 +278,18 @@ cd www && python3 -m http.server 8080
 For each 2.x release, `build-wasm.sh` builds the WASM module, the MCU ROM and
 runtime, the default Caliptra ROM/FW images, a matching SoC manifest,
 `defaults.json`, `build-info.json`, `error-codes.json`,
-`mailbox-commands.json`, and `mailbox-layouts.json` and
-`mcu-mailbox-layouts.json` (each command's request layout, for the tests) into
-`www/v<release>/`. For 1.0 and 1.1 it builds
-the WASM module, downloads and verifies the releases in `firmware.json` (kept in
-`~/.cache/caliptra-wasm/releases`) and writes the same tables. It then builds
-the test CA into `www/ca/` and finishes by writing `www/versions.json`.
+`mailbox-commands.json`, and these tables into `www/v<release>/`:
+
+- `mailbox-layouts.json` and `mcu-mailbox-layouts.json`: each command's request
+  layout, for the tests.
+- `mailbox-responses.json` and `mcu-mailbox-responses.json`: each command's
+  response layout, which the page decodes responses with.
+- `otp-map.json`: the OTP partitions and fuses.
+
+For 1.0 and 1.1 it builds the WASM module, downloads and verifies the releases
+in `firmware.json` (kept in `~/.cache/caliptra-wasm/releases`) and writes the
+same tables, except the MCU's and the OTP map. It then builds the test CA into
+`www/ca/` and finishes by writing `www/versions.json`.
 
 To build MCU firmware, `build-wasm.sh` keeps a clone of the pinned
 caliptra-mcu-sw repository per release in `~/.cache/caliptra-wasm/caliptra-mcu-sw-<release>`
@@ -318,7 +325,8 @@ before sending changes. After `./build-wasm.sh`:
 # The emulator page's mailbox commands: the menu has every command each
 # release's firmware defines, each form matches the firmware's request struct,
 # and a few commands work on the default firmware, in the ROM and through the MCU
-# mailbox. Runs in Node.
+# mailbox. It also checks how the page decodes responses, the key vault, the
+# fuse registers and OTP memory. Runs in Node.
 # After moving a pin, a failure here lists the forms to add or change; run it
 # once with --rom-sweep, which also looks for commands the ROM has gained.
 node tests/mailbox-commands-test.mjs   # or --release 2.1, --layouts-only

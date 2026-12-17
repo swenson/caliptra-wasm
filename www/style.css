@@ -610,6 +610,45 @@ button.mono { font-family: var(--mono); font-size: 0.78rem; font-weight: 500; }
 .table td.mono { font-family: var(--mono); font-size: 0.8rem; }
 .table .toolbar { flex-wrap: nowrap; gap: 6px; }
 
+/* Decoded values: mailbox responses, key vault, fuse registers, OTP memory. */
+.decoded:empty::before { content: attr(data-empty); color: var(--muted); font-size: 0.85rem; }
+.decoded .hint { max-width: 75ch; }
+.decoded > h3:first-child { margin-top: 0; }
+.response-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 16px 0 10px; }
+.response-head .label { font-weight: 550; font-size: 0.9rem; }
+.response-head .status { border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+
+.table.values tbody th { color: var(--text); font-family: var(--mono); font-weight: 500; }
+.table.values td:not(.nowrap) { white-space: normal; }
+.table.values td:last-child { width: 100%; min-width: 220px; }
+.table.values tbody tr:last-child > * { border-bottom: 0; }
+.value-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.value-line > .hint { margin: 0; }
+.value { font-family: var(--mono); font-size: 0.8rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.value.long { max-height: 240px; overflow-y: auto; }
+
+.tag {
+  display: inline-block;
+  margin-bottom: 2px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.tag.good { background: var(--green-soft); color: var(--green); }
+.tag.warn { background: var(--yellow-soft); color: var(--yellow); }
+.tag.bad { background: var(--red-soft); color: var(--red); }
+
+.partition { border-top: 1px solid var(--border); padding: 8px 0; }
+.partition > summary { cursor: pointer; font-size: 0.85rem; }
+.partition > summary > .mono { display: inline-block; min-width: 26ch; font-family: var(--mono); font-weight: 550; }
+.partition > summary > .hint { margin-left: 4px; }
+.partition[open] > summary { margin-bottom: 8px; }
+.partition > p { margin-top: 8px; overflow-wrap: anywhere; }
+
 /* Numbered steps of a provisioning flow. */
 .steps { display: grid; gap: 8px; margin: 0 0 14px; padding: 0; list-style: none; }
 .steps li {

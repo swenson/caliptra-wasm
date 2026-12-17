@@ -509,9 +509,12 @@
             </div>
           </div>
         </div>
-        <div class="label" style="margin: 16px 0 6px">Response</div>
-        <div id="mbox-response" class="console response" data-empty="Send a command to see its response."></div>
-        <div id="mbox-downloads" class="downloads"></div>
+        <div class="response-head"><span class="label">Response</span><span id="mbox-message" class="status" role="status"></span></div>
+        <div id="mbox-decoded" class="decoded" data-empty="Send a command to see its response."></div>
+        <details class="sub">
+          <summary>Raw request and response</summary>
+          <div id="mbox-response" class="console response"></div>
+        </details>
       </section>
 
       <section class="card" id="mcu-mbox-card" aria-labelledby="mcu-mbox-title" hidden>
@@ -535,8 +538,12 @@
           <label for="mcu-mbox-payload">Request payload (hex)</label>
           <textarea id="mcu-mbox-payload" rows="3" placeholder="Payload bytes after the checksum, e.g. 01020304" spellcheck="false"></textarea>
         </div>
-        <div class="label" style="margin: 16px 0 6px">Response</div>
-        <div id="mcu-mbox-response" class="console response" data-empty="Send a command to see its response."></div>
+        <div class="response-head"><span class="label">Response</span><span id="mcu-mbox-message" class="status" role="status"></span></div>
+        <div id="mcu-mbox-decoded" class="decoded" data-empty="Send a command to see its response."></div>
+        <details class="sub">
+          <summary>Raw request and response</summary>
+          <div id="mcu-mbox-response" class="console response"></div>
+        </details>
       </section>
 
       <section class="card" id="provisioning" aria-labelledby="provision-title">
@@ -612,36 +619,46 @@
           <button type="button" id="pq-csr">3. Get CSR</button>
           <button type="button" id="pq-attested">Get attested CSR</button>
         </div>
-        <div id="pq-output" class="console response" style="margin-top: 14px" data-empty="Results appear here."></div>
-        <div id="pq-downloads" class="downloads"></div>
+        <div id="pq-output" class="decoded" style="margin-top: 14px" data-empty="Results appear here."></div>
       </section>
 
       <details class="card collapsible" open>
         <summary><h2>Key vault</h2></summary>
         <div class="card-body">
           <p class="note">
-            The keys (24 of 64 bytes on 2.x, 32 of 48 bytes on 1.x) and the
-            32 PCRs of 48 bytes, each with its control register. Refreshes while
-            the emulator runs and after each step.
+            The keys (24 of up to 64 bytes on 2.x, 32 of up to 48 bytes on 1.x)
+            and the 32 PCRs of 48 bytes that Caliptra's hardware holds.
+            Firmware can use a key only for its allowed uses, and cannot read
+            it. Updates while the emulator runs and after each step.
           </p>
-          <div id="keyvault-display" class="console pre tall">Start the emulator to see the key vault.</div>
+          <div id="keyvault-display" class="decoded" data-empty="Start the emulator to see the key vault."></div>
         </div>
       </details>
 
       <details class="card collapsible">
         <summary><h2>Fuse registers</h2></summary>
         <div class="card-body">
-          <div id="fuse-registers" class="console pre tall">Start the emulator to read the fuse registers.</div>
+          <p class="note">
+            The fuse values Caliptra was given at boot. In Caliptra + MCU mode
+            the MCU ROM copies them from OTP memory.
+          </p>
+          <div id="fuse-registers" class="decoded" data-empty="Start the emulator to see the fuse registers."></div>
         </div>
       </details>
 
       <details class="card collapsible" id="otp-panel" hidden>
-        <summary><h2>OTP memory</h2><span class="hint">Subsystem mode</span></summary>
+        <summary><h2>OTP memory</h2></summary>
         <div class="card-body">
-          <div class="toolbar" style="margin-bottom: 10px">
-            <button type="button" id="btn-refresh-otp" class="small">Refresh</button>
+          <p class="note">
+            The one-time programmable memory, by partition, with each
+            programmed fuse. Secret partitions are stored scrambled. A
+            partition is locked once its digest is written.
+          </p>
+          <div class="check">
+            <input type="checkbox" id="otp-raw">
+            <label for="otp-raw">Show the raw bytes</label>
           </div>
-          <div id="otp-memory" class="console pre tall">Start the emulator in subsystem mode to see OTP memory.</div>
+          <div id="otp-memory" class="decoded" data-empty="Start the emulator to see OTP memory."></div>
         </div>
       </details>
 

@@ -11,7 +11,9 @@
 //   * requests packed by the forms work on the release's default firmware;
 //   * the commands listed as the ROM's are the ones its ROM takes, and the
 //     flows that start in the ROM work (manufacturing debug unlock, OCP LOCK);
-//   * the default MCU runtime answers the commands on the MCU mailbox.
+//   * the default MCU runtime answers the commands on the MCU mailbox;
+//   * www/decode.js reads responses, the key vault, the fuse registers and OTP
+//     memory of a booted device.
 //
 // Usage: node tests/mailbox-commands-test.mjs [--release R]... [--layouts-only] [--rom-sweep]
 //
@@ -25,6 +27,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { decodeFuses, decodeKeyVault, decodeOtp, decodeResponse } from "../www/decode.js";
 import {
   COMMAND_INFO, fieldSize, fieldsFor, makeChecksummedRequest, packFields, resolveIn,
   romCommands, ROM_ONLY_COMMANDS,
@@ -76,8 +79,8 @@ function compareLayout(fields, layout) {
       const outer = real.name.slice(0, field.name.length + 1) === `${field.name}.`;
       if (real.name !== field.name && !outer) problems.push(`${field.name} is where ${real.name} belongs`);
       if (!outer && real.size !== size) problems.push(`${field.name} is ${size} bytes, not ${real.size}`);
-      const kind = { hex: "bytes", pad: null, enum: "u32" }[field.type] ?? field.type;
-      if (kind && !outer && field.type !== "pad" && kind !== real.kind) {
+      const kinds = { hex: ["bytes", "u32[]"], enum: ["u32"] }[field.type] ?? [field.type];
+      if (!outer && field.type !== "pad" && !kinds.includes(real.kind)) {
         problems.push(`${field.name} is entered as ${field.type}, but is ${real.kind}`);
       }
     }
@@ -185,7 +188,8 @@ class Emulator {
     self.release = release;
     self.commands = idsByName(readJson(`v${release}`, "mailbox-commands.json"));
     self.fw = file("default-fw.bin");
-    const pk = JSON.parse(mod.fw_pk_hashes(self.fw));
+    self.pkHashes = mod.fw_pk_hashes(self.fw);
+    const pk = JSON.parse(self.pkHashes);
     const subsystem = !release.startsWith("1.");
     self.manifest = file("default-soc-manifest.bin");
     self.mcuFw = file("default-mcu-runtime.bin");
@@ -331,8 +335,87 @@ async function checkRomFlows2x(release) {
   expect(e.send("OCP_LOCK_DERIVE_MEK").length === 28, "OCP_LOCK_DERIVE_MEK after reporting the HEK in the ROM");
 }
 
+// Check decoded rows ({name, text, note}) by name: each must read "text note".
+function expectRows(rows, want, what) {
+  for (const [name, re] of Object.entries(want)) {
+    const row = rows.find((r) => r.name === name);
+    const got = row && `${row.text} ${row.note ?? ""}`;
+    if (!re.test(got)) throw new Error(`${what}: ${name} reads ${got}, not ${re}`);
+  }
+  console.log(`  ${what} decodes`);
+}
+
+// The page's view of responses and of the booted device's state.
+function checkDecoding(e) {
+  const { release, emu } = e;
+  const oneX = release.startsWith("1.");
+  const layouts = readJson(`v${release}`, "mailbox-responses.json");
+  const errors = readJson(`v${release}`, "error-codes.json").caliptra;
+  const decode = (cmdKey, values) => {
+    const id = resolveIn(e.commands, cmdKey);
+    const layout = Object.values(layouts).find((l) => l.id === id);
+    return decodeResponse(cmdKey, layout, e.send(cmdKey, values), (code) => errors[code]);
+  };
+  // 1.x boots an official firmware release; the others are built from source.
+  const version = readJson(`v${release}`, "build-info.json").default_firmware ?? release;
+  expectRows(decode("VERSION"), {
+    fips_status: /^0 approved/, name: /^Caliptra RTM/, fips_rev: new RegExp(`firmware ${version}\\.\\d+$`),
+  }, "VERSION");
+  const pk = /^[0-9a-f]{96} 48 bytes$/;
+  expectRows(decode("FW_INFO"), {
+    attestation_disabled: /^0 no$/, rom_sha256_digest: /^[0-9a-f]{64} 32 bytes$/, ...(oneX ? {} : { most_recent_fw_error: /^0x00000000 none$/ }),
+  }, "FW_INFO");
+  expectRows(decode("GET_LDEV_ECC384_CERT"), { data: /^-----BEGIN CERTIFICATE-----[^]*certificate, \d+ bytes$/ }, "GET_LDEV_ECC384_CERT");
+  if (!oneX) {
+    expectRows(decode("GET_IDEV_ECC384_INFO"), { idev_pub_x: pk, idev_pub_y: pk }, "GET_IDEV_ECC384_INFO");
+    expectRows(decode("GET_PCR_LOG"), { data: /vendor public key hash, PCRs 0, 1\n/ }, "GET_PCR_LOG");
+  }
+
+  const vault = decodeKeyVault(emu.get_keyvault(), release);
+  // The ROM's LDevID and FMC alias private keys.
+  for (const slot of [5, 7]) {
+    const key = vault.keys.find((k) => k.slot === slot);
+    if (key?.uses.join() !== "ECC private key" || key.size !== 48 || key.value.length !== 96) {
+      throw new Error(`key slot ${slot} reads ${JSON.stringify(key)}`);
+    }
+  }
+  const quote = hex(e.send(oneX ? "QUOTE_PCRS" : "QUOTE_PCRS_ECC384").slice(8, 56));
+  expect(vault.pcrs[0].value === quote && vault.pcrs[0].locks.join() === "clear", "the key vault decodes, and PCR 0 is the quoted one");
+  const pkHash = oneX ? "fuse_key_manifest_pk_hash" : "fuse_vendor_pk_hash";
+  expectRows(decodeFuses(emu.get_fuse_registers(), release), {
+    [pkHash]: new RegExp(`^${JSON.parse(e.pkHashes).vendor_pk_hash} `),
+    fuse_lms_revocation: /none revoked$/,
+    fuse_runtime_svn: /^0 bits burned: none$/,
+  }, "the fuse registers");
+}
+
+// OTP memory of a device with fuses set, against its fuse registers.
+function checkOtp(release, emu) {
+  const partitions = decodeOtp(readJson(`v${release}`, "otp-map.json"), emu.get_otp_memory());
+  const rows = partitions.flatMap((p) => p.rows);
+  const registers = decodeFuses(emu.get_fuse_registers(), release);
+  const register = (name) => new RegExp(`^${registers.find((r) => r.name === name).text}( |$)`);
+  expectRows(rows, {
+    cptra_core_vendor_pk_hash_0: register("fuse_vendor_pk_hash"),
+    vendor_pqc_key_type_0: /^ML-DSA-87/,
+    cptra_core_runtime_svn: /^3 bits burned: 0–2$/,
+    cptra_core_idevid_cert_idevid_attr: register("fuse_idevid_cert_attr"),
+    cptra_core_idevid_manuf_hsm_identifier: /^00112233445566778899aabbccddeeff /,
+    cptra_core_soc_stepping_id: register("fuse_soc_stepping_id"),
+    cptra_core_anti_rollback_disable: /^1 yes$/,
+    vendor_ecc_revocation_0: register("fuse_ecc_revocation"),
+  }, "OTP memory");
+  expectRows(registers, {
+    fuse_runtime_svn: /^3 bits burned: 0–2$/,
+    fuse_idevid_cert_attr: /serial number a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4$/,
+  }, "the fuse registers the MCU ROM filled");
+  const { blank } = partitions.find((p) => p.name === "vendor_revocations_prod");
+  expect(blank.some((n) => /^vendor_ecc_revocation_1–\d+$/.test(n)), "blank OTP fuses are listed together");
+}
+
 async function check2x(release) {
   const e = await Emulator.boot(release);
+  checkDecoding(e);
   for (const cmdKey of ROM_ONLY_COMMANDS) {
     if (resolveIn(e.commands, cmdKey) === undefined) continue;
     if (!isError(release, e.sendError(cmdKey), "RUNTIME_UNIMPLEMENTED_COMMAND")) {
@@ -382,7 +465,11 @@ async function checkMcuMailbox(release) {
   mod.initSync({ module: file("caliptra_wasm_demo_bg.wasm") });
   const emu = new mod.McuEmulator(
     file("default-rom.bin"), file("default-fw.bin"), file("default-soc-manifest.bin"),
-    file("default-mcu-rom.bin"), file("default-mcu-runtime.bin"), false, "");
+    file("default-mcu-rom.bin"), file("default-mcu-runtime.bin"), false, JSON.stringify({
+      fw_svn: [7, 0, 0, 0], soc_stepping_id: 0x1234, anti_rollback_disable: true, fuse_ecc_revocation: 8,
+      idevid_manuf_hsm_id: "00112233445566778899aabbccddeeff",
+      idevid_cert_attr: "12" + "00".repeat(43) + "01000000" + "a1b2c3d4".repeat(4) + "00".repeat(32),
+    }));
   const stepUntil = (done, what) => {
     const limit = Number(emu.total_steps()) + 400_000_000;
     while (!done()) {
@@ -413,16 +500,18 @@ async function checkMcuMailbox(release) {
     }
     return "";
   };
-  const text = (resp) => Buffer.from(resp.slice(12)).toString("latin1");
 
   expect(error(() => start("MC_FIRMWARE_VERSION")).includes("does not take commands yet"),
     "a command before the MCU runtime is up is refused");
   stepUntil(() => emu.mcu_mailbox_ready(), "the MCU mailbox");
+  checkOtp(release, emu);
   expect(!emu.mcu_mailbox_busy() && error(() => emu.mcu_mailbox_finish()).includes("no finished command"),
     "the mailbox is idle before the first command");
   start("MC_FIRMWARE_VERSION", { index: 1 });
   expect(error(() => start("MC_FIRMWARE_VERSION")).includes("has not finished"), "a second command is refused");
-  expect(/^\d+\.\d+\.\d+$/.test(text(finish("MC_FIRMWARE_VERSION"))), "MC_FIRMWARE_VERSION after a refused command");
+  const responses = readJson(`v${release}`, "mcu-mailbox-responses.json");
+  expectRows(decodeResponse("MC_FIRMWARE_VERSION", responses.MC_FIRMWARE_VERSION, finish("MC_FIRMWARE_VERSION")),
+    { version: /^\d+\.\d+\.\d+ 5 bytes$/ }, "MC_FIRMWARE_VERSION after a refused command");
 
   // Every command whose defaults make a valid request.
   for (const cmdKey of [
@@ -450,6 +539,7 @@ async function checkMcuMailbox(release) {
 
 async function check1x(release) {
   const e = await Emulator.boot(release);
+  checkDecoding(e);
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384" });
   const message = Buffer.from("caliptra-wasm ECDSA384_VERIFY");
   const sig = createSign("sha384").update(message).sign({ key: privateKey, dsaEncoding: "ieee-p1363" });

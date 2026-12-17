@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Licensed under the Apache-2.0 license
-"""Generate mailbox-layouts.json: the request layout of each mailbox command.
+"""Generate the layouts of the mailbox commands' requests and responses.
 
-Reads the request structs from caliptra-sw's api/src/mailbox.rs, then builds
+Reads the message structs from caliptra-sw's api/src/mailbox.rs, then builds
 and runs a small program against that release's caliptra-api so that the
 compiler gives the sizes and offsets. tests/mailbox-commands-test.mjs compares
 the emulator page's request forms with the result.
@@ -16,12 +16,15 @@ The output maps a command name to its `id` and its request's `size` and
     {"CM_KEY_GEN": {"id": 1129139015, "size": 12, "fields": [["hdr.chksum", 0, 4, "u32"], ...]}}
 
 Each field is [name, offset, size, kind]. The fields of a nested struct are
-listed separately, as "outer.inner". `kind` is "u8", "u16", "u32" or "bytes".
-Commands whose request has no struct are left out.
+listed separately, as "outer.inner". `kind` is "u8", "u16", "u32", "u32[]" or
+"bytes". Commands whose request has no struct are left out.
+
+--responses writes the same for the responses, which the emulator page decodes
+with it. Commands that return only the header are left out.
 
 Usage:
     ./tools/build-mailbox-layouts.py --release-dir versions/2.1 \\
-        --caliptra-sw PATH [--mcu-sw PATH] -o OUTPUT
+        --caliptra-sw PATH [--mcu-sw PATH] -o OUTPUT --responses OUTPUT
 """
 
 import argparse
@@ -32,6 +35,29 @@ import shutil
 import subprocess
 
 INTS = ("u8", "u16", "u32")
+
+
+# The responses of the commands that have no `Request` impl, or whose impl names
+# another command's response. Commands that a release lacks are ignored.
+RESPONSES = {
+    "AUTHORIZE_AND_STASH": "AuthorizeAndStashResp",
+    "CAPABILITIES": "CapabilitiesResp",
+    "CERTIFY_KEY_EXTENDED": "CertifyKeyExtendedResp",
+    "CM_STATUS": "CmStatusResp",
+    "DPE_GET_TAGGED_TCI": "GetTaggedTciResp",
+    "FW_INFO": "FwInfoResp",
+    "GET_IDEV_CERT": "GetIdevCertResp",
+    "GET_IDEV_ECC384_CERT": "GetIdevCertResp",
+    "GET_IDEV_ECC384_INFO": "GetIdevEcc384InfoResp",
+    "GET_IDEV_INFO": "GetIdevInfoResp",
+    "GET_IDEV_MLDSA87_CERT": "GetIdevCertResp",
+    "GET_IDEV_MLDSA87_INFO": "GetIdevMldsa87InfoResp",
+    "GET_MCU_FW_SIZE": "GetMcuFwSizeResp",
+    "GET_PCR_LOG": "GetPcrLogResp",
+    "GET_PQ_CERT": "GetPqCertResp",
+    "INVOKE_DPE": "InvokeDpeResp",
+    "VERSION": "FipsVersionResp",
+}
 
 
 def strip_comments(text):
@@ -60,6 +86,13 @@ def parse_requests(text):
     return {cmd: struct for struct, cmd in re.findall(impls, text)}
 
 
+def parse_responses(text):
+    """Map command name -> response struct name."""
+    impls = r"const ID: CommandId = CommandId::(\w+);\s*type Resp = (\w+);"
+    commands = re.findall(r"pub const (\w+): Self = Self\(", text)
+    return dict(re.findall(impls, text)) | {c: s for c, s in RESPONSES.items() if c in commands}
+
+
 def parse_enum_requests(text):
     """Map command name -> request struct name, from the MailboxReq enum."""
     enum = re.search(r"pub enum MailboxReq \{(.*?)\n\}", text, re.S)
@@ -75,9 +108,8 @@ def parse_enum_requests(text):
 def leaves(structs, struct, prefix=""):
     """Yield (name, offset expression, size expression, kind) for each field."""
     if isinstance(structs[struct], str):
-        # A newtype around another request: list that request's fields.
-        for name, off, sz, kind in leaves(structs, structs[struct], prefix):
-            yield name, f"offset_of!({struct}, 0) + {off}", sz, kind
+        # A newtype around another message: list that message's fields.
+        yield from leaves(structs, structs[struct], prefix)
         return
     for field, ty in structs[struct]:
         offset = f"offset_of!({struct}, {field})"
@@ -88,7 +120,8 @@ def leaves(structs, struct, prefix=""):
                 yield name, f"{offset} + {off}", sz, kind
             continue
         base = inner or ty
-        yield prefix + field, offset, size, base if base in INTS else "bytes"
+        kind = "u32[]" if re.match(r"\[u32;", base) else "bytes"
+        yield prefix + field, offset, size, base if base in INTS else kind
 
 
 def rust_source(module, structs, requests):
@@ -161,7 +194,8 @@ def main():
     p.add_argument("--release-dir", required=True, help="the release's build directory, e.g. versions/2.1")
     p.add_argument("--caliptra-sw", required=True, help="caliptra-sw checkout (repository root)")
     p.add_argument("--mcu-sw", help="caliptra-mcu-sw checkout (repository root), for the MCU mailbox")
-    p.add_argument("-o", "--output", required=True, help="output JSON path")
+    p.add_argument("-o", "--output", required=True, help="output JSON path for the requests")
+    p.add_argument("--responses", required=True, help="output JSON path for the responses")
     args = p.parse_args()
 
     def read(*path):
@@ -181,17 +215,21 @@ def main():
         requests = parse_enum_requests(text) | parse_requests(text)
         crate = ("caliptra-api", "caliptra-api")
         module = "caliptra_api::mailbox"
-    unknown = sorted(s for s in requests.values() if s not in structs)
+    responses = parse_responses(text)
+    unknown = sorted({s for s in [*requests.values(), *responses.values()] if s not in structs})
     if unknown:
         raise SystemExit(f"error: no definition found for {', '.join(unknown)}")
-    # A struct without fields (FIRMWARE_VERIFY's) stands for a bare image.
+    # A request struct without fields (FIRMWARE_VERIFY's) stands for a bare image.
     requests = {c: s for c, s in requests.items() if structs[s]}
-    result = layouts(run_layout_program(args.release_dir, *crate, rust_source(module, structs, requests)))
-    with open(args.output, "w") as f:
-        f.write("{\n")
-        f.write(",\n".join(f" {json.dumps(c)}: {json.dumps(l)}" for c, l in sorted(result.items())))
-        f.write("\n}\n")
-    print(f"Wrote {args.output} ({len(result)} requests)")
+    for messages, path in (requests, args.output), (responses, args.responses):
+        result = layouts(run_layout_program(args.release_dir, *crate, rust_source(module, structs, messages)))
+        if messages is responses:
+            result = {c: l for c, l in result.items() if l["size"] > 8}
+        with open(path, "w") as f:
+            f.write("{\n")
+            f.write(",\n".join(f" {json.dumps(c)}: {json.dumps(l)}" for c, l in sorted(result.items())))
+            f.write("\n}\n")
+        print(f"Wrote {path} ({len(result)} commands)")
 
 
 if __name__ == "__main__":
