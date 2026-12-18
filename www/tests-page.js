@@ -147,7 +147,15 @@ async function load() {
   const link = document.createElement("a");
   link.href = `https://github.com/${repo}/commit/${rev}`;
   link.textContent = `${repo}@${rev.slice(0, 8)}`;
-  $("build-info").replaceChildren(`Build ${build}: `, link, dirty ? ", with local changes" : "");
+  // What tells this bundle from the commit's other ones.
+  const variant = [
+    ...(bundle.features?.length ? [`features ${bundle.features.join(",")}`] : []),
+    ...Object.entries(bundle.env)
+      .filter(([name]) => !["CALIPTRA_PREBUILT_FW_DIR", "CALIPTRA_IMAGE_NO_GIT_REVISION"].includes(name))
+      .map(([name, value]) => `${name}=${value}`),
+  ];
+  $("build-info").replaceChildren(
+    `Build ${build}: `, link, dirty ? ", with local changes" : "", ...variant.map((v) => `, ${v}`));
 
   $("suite").replaceChildren(...bundle.suites.map((s) => new Option(`${s.id} (${s.tests.length})`, s.id)));
   const wantedSuite = params.get("suite");

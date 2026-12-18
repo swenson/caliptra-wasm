@@ -312,8 +312,9 @@ The job's summary links to the site, and the commit gets a deployment to
 `browser-tests`, or to `browser-tests-preview` for a pull request.
 
 A pull request from a fork gets no credentials, so its job cannot sign in.
-The action then keeps the directory as an artifact, named by the `artifact`
-input of both actions, and a second workflow publishes that. GitHub runs a `workflow_run` workflow from the default branch
+The action then keeps the directory as an artifact, named
+`<artifact>-<name>` after two of its inputs, and a second workflow publishes
+that. GitHub runs a `workflow_run` workflow from the default branch
 with the repository's credentials, whatever the pull request changed:
 
 ```yaml
@@ -365,7 +366,8 @@ in the emulator.
 | Input | What it is | Default |
 |---|---|---|
 | `caliptra-sw` | Path of the caliptra-sw checkout. | `.` |
-| `name` | The bundle's name. | `main` |
+| `name` | The bundle's name: letters, digits, `_`, `.` and `-`. It is `tests/<name>/` in the site and `?build=<name>` in the page's address. | `main` |
+| `features` | Cargo features to build the tests with, separated by commas or spaces, such as `slow_tests,itrng`. Each goes to the test packages that define it. | none |
 | `site` | Directory to write to. Bundles with different names can share it. | `caliptra-test-site` in the runner's temporary directory |
 | `suites` | Space-separated `package:test-target` pairs to build. | the list in `tools/build-test-bundle.sh` |
 | `firmware` | Directory of the ELF files that `cargo run -p caliptra-builder -- --all_elfs` wrote. | they are built in the job |
@@ -376,7 +378,7 @@ in the emulator.
 | `environment` | The GitHub environment that the upload is recorded as a deployment to, or `<environment>-preview` for a pull request. | no deployment |
 | `commit` | The commit that the deployment is of. | the pull request's head, or else the workflow's commit |
 | `github-token` | A token that can create the deployment. | the job's token |
-| `artifact` | The name of the artifact that keeps the directory when it is not uploaded to a bucket. Empty for none. | `caliptra-test-site` |
+| `artifact` | Keep the directory as the artifact `<artifact>-<name>` when it is not uploaded to a bucket. Empty for none. | `caliptra-test-site` |
 | `strict` | `true` fails the step if the site is not built or not published. | `false`: a warning |
 
 Its outputs are `site`, the directory, and `url`, the site's address if it
@@ -384,9 +386,49 @@ was uploaded. Notes:
 
 - The job needs rustup and a checkout that builds for wasm32 (see above).
   The action sets up Node itself, and caches wasi-sdk and the OpenSSL build.
-- `CALIPTRA_HW_REV`, `CPTRA_CI_ROM_VERSION` and `CPTRA_ROM_TYPE` come from
-  the job's environment, as for `cargo test` in caliptra-sw. The bundle gives
-  them to the tests.
+- `CALIPTRA_HW_REV`, `CPTRA_CI_ROM_VERSION`, `CPTRA_ROM_TYPE` and
+  `FIPS_TEST_ROM_EXP_VERSION` come from the job's environment, as for
+  `cargo test` in caliptra-sw. The bundle gives them to the tests.
+
+A workflow may run the tests in several variants: jobs that differ in
+Cargo features or in the four variables of the last note, such as a matrix of
+ROM versions. A bundle holds one variant. Each job gives `build-test-site`
+its `features` and a `name` of its own, with the variables in its
+environment, and gives `link-failed-tests` the same `name`. The jobs upload
+to the same place, so the commit has one site with a bundle per variant, and
+a failed test's link opens the bundle of the job it failed in:
+
+```yaml
+strategy:
+  matrix:
+    include:
+      - { name: rom-2.1.0-itrng, rom: 2.1.0, features: "slow_tests,itrng" }
+      - { name: rom-2.1.1-etrng, rom: 2.1.1, features: slow_tests }
+env:
+  CALIPTRA_HW_REV: "2.1"
+  CPTRA_CI_ROM_VERSION: ${{ matrix.rom }}
+steps:
+  # ... build the firmware into /tmp/caliptra-test-firmware and run the
+  # tests with cargo-nextest ...
+  - uses: swenson/caliptra-wasm/actions/build-test-site@<commit>
+    if: success() || failure()     # also when a test failed
+    with:
+      name: ${{ matrix.name }}
+      features: ${{ matrix.features }}
+      firmware: /tmp/caliptra-test-firmware
+      gcs: ${{ vars.TEST_SITE_GCS }}
+      workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+  - uses: swenson/caliptra-wasm/actions/link-failed-tests@<commit>
+    if: success() || failure()
+    with:
+      junit: /tmp/junit.xml
+      url: ${{ vars.TEST_SITE_URL }}
+      name: ${{ matrix.name }}
+      title: ${{ matrix.name }}
+```
+
+The page shows a bundle's name, its features and the values of those
+variables next to the commit.
 
 #### `publish-test-site`
 
@@ -396,7 +438,7 @@ was uploaded. Notes:
 | `path` | Where under `gcs` the site goes. Take it from what GitHub says about the run, never from the artifact's contents. | `pr/<head commit>` of the run that started this workflow |
 | `workload-identity-provider` | The provider to sign in to Google Cloud with. | the job has signed in already |
 | `service-account` | The service account to sign in as. | none |
-| `artifact` | The name that the building job gave the artifact. | `caliptra-test-site` |
+| `artifact` | What the building jobs gave `build-test-site` as `artifact`. Every artifact of the run named `<artifact>-<name>` is published, as one site. | `caliptra-test-site` |
 | `run-id` | The run that uploaded the artifact. | the run that started this workflow |
 | `environment` | As for `build-test-site`. The deployment is to `<environment>-preview`. | no deployment |
 | `commit` | The commit that the deployment is of. | the head commit of the run that started this workflow |

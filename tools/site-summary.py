@@ -27,7 +27,8 @@ def main():
         count = sum(len(s["tests"]) for s in bundle["suites"])
         # The page shows the build named main unless told otherwise.
         query = "" if build == "main" else "?" + urllib.parse.urlencode({"build": build})
-        print(f"[Run the tests of {source['repo']}@{source['rev'][:8]}]({args.url.rstrip('/')}/index.html{query}): "
+        variant = f" ({build})" if build != "main" else ""
+        print(f"[Run the tests of {source['repo']}@{source['rev'][:8]}{variant}]({args.url.rstrip('/')}/index.html{query}): "
               f"{count} tests in {len(bundle['suites'])} suites, in an emulator built from that commit.\n")
 
 
