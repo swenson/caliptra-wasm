@@ -189,8 +189,9 @@ if not repo:
 
 with open(f"{out}/bundle.json", "w") as f:
     json.dump({
+        # google-github-actions/auth leaves its credentials file in the checkout.
         "source": {"repo": repo, "rev": run("git", "rev-parse", "HEAD"),
-                   "dirty": bool(run("git", "status", "--porcelain"))},
+                   "dirty": bool(run("git", "status", "--porcelain", "--", ".", ":(exclude)gha-creds-*.json"))},
         "env": env,
         "firmware": sorted(os.listdir(f"{out}/fw")),
         "suites": suites,

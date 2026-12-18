@@ -34,16 +34,17 @@ inputs:
       gs://BUCKET[/PATH] to upload the site to, with gcloud and the
       credentials that the job has set up. Default: no upload.
     default: ''
-  url:
+  environment:
     description: >-
-      The address that the site will be served at, if not the one that `gcs`
-      gives.
+      With `gcs`, record the upload as a GitHub deployment of `commit` to
+      this environment. The job needs `deployments: write`. Default: none.
     default: ''
-  junit:
-    description: >-
-      A cargo-nextest JUnit report of the same commit. With `gcs` or `url`,
-      the job's summary gets a link to each failed test.
-    default: ''
+  commit:
+    description: The commit that the deployment is of.
+    default: ${{ github.event.pull_request.head.sha || github.sha }}
+  github-token:
+    description: A token that can create the deployment.
+    default: ${{ github.token }}
 
 outputs:
   site:
@@ -51,9 +52,9 @@ outputs:
     value: ${{ steps.build.outputs.site }}
   url:
     description: >-
-      The address of the site, if `gcs` or `url` was given. The page is
-      index.html there.
-    value: ${{ inputs.url || steps.upload.outputs.url }}
+      The address of the site, if `gcs` was given. The page is index.html
+      there.
+    value: ${{ steps.upload.outputs.url }}
 
 runs:
   using: composite
@@ -105,15 +106,20 @@ runs:
         SITE_DIR: ${{ steps.build.outputs.site }}
         GCS: ${{ inputs.gcs }}
       run: |
-        url="$("$GITHUB_ACTION_PATH/../../tools/upload-test-site.sh" "$SITE_DIR" "$GCS")"
+        tools="$GITHUB_ACTION_PATH/../../tools"
+        url="$("$tools/upload-test-site.sh" "$SITE_DIR" "$GCS")"
         echo "url=$url" >> "$GITHUB_OUTPUT"
+        "$tools/site-summary.py" "$SITE_DIR" "$url" >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Link the failed tests
-      if: inputs.junit != '' && (inputs.gcs != '' || inputs.url != '')
+    - name: Record the deployment
+      if: inputs.gcs != '' && inputs.environment != ''
       shell: bash
       env:
-        JUNIT: ${{ inputs.junit }}
-        URL: ${{ inputs.url || steps.upload.outputs.url }}
-        BUNDLE: ${{ steps.build.outputs.site }}/tests/${{ inputs.name }}/bundle.json
+        ENVIRONMENT: ${{ inputs.environment }}
+        COMMIT: ${{ inputs.commit }}
+        URL: ${{ steps.upload.outputs.url }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      # The site is up either way.
       run: |
-        "$GITHUB_ACTION_PATH/../../tools/test-links.py" "$JUNIT" "$BUNDLE" "${URL%/}/index.html" >> "$GITHUB_STEP_SUMMARY"
+        "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$URL/index.html" ||
+          echo "::warning::The site was not recorded as a deployment."

@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # Licensed under the Apache-2.0 license
-"""Test of the scripts that publish an Integration tests site:
-tools/copy-test-bundles.py, tools/write-test-page.sh and
-tools/upload-test-site.sh. gcloud is a stand-in that copies into a directory,
-so this checks the command and the address, not the upload.
+"""Test of the scripts that publish an Integration tests site and link to
+it: tools/copy-test-bundles.py, tools/write-test-page.sh,
+tools/upload-test-site.sh, tools/site-summary.py, tools/test-links.py and
+tools/create-deployment.py. gcloud is a stand-in that copies into a
+directory, and GitHub's API is a local server, so this checks the commands,
+addresses and requests, not the upload or the deployment.
 
 Usage:
     tests/test-site-tools-test.py
 """
 
+import http.server
+import json
 import os
 import subprocess
 import tempfile
+import threading
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
 
@@ -120,7 +125,93 @@ def test_page_and_upload(tmp):
         assert result.returncode == 2 and result.stdout == "", f"{bad} was accepted"
 
 
+BUNDLE = {
+    "source": {"repo": "chipsalliance/caliptra-sw", "rev": "0123456789abcdef", "dirty": False},
+    "suites": [{"id": "pkg::suite", "module": "suite.wasm", "tests": ["mod::passes", "mod::fails"]}],
+}
+JUNIT = """<testsuites>
+<testsuite name="pkg::suite">
+<testcase name="mod::passes"/>
+<testcase name="mod::fails"><failure/></testcase>
+<testcase name="mod::host_only"><error/></testcase>
+</testsuite>
+</testsuites>
+"""
+
+
+class Api(http.server.BaseHTTPRequestHandler):
+    """Serves bundle.json, and records the requests that GitHub's API would get."""
+    posts = []
+
+    def do_GET(self):
+        found = self.path == "/site/tests/main/bundle.json"
+        self.send_response(200 if found else 404)
+        self.end_headers()
+        if found:
+            self.wfile.write(json.dumps(BUNDLE).encode())
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Api.posts.append((self.path, self.headers["Authorization"], body))
+        self.send_response(201)
+        self.end_headers()
+        self.wfile.write(b'{"id": 7}')
+
+    def log_message(self, *args):
+        pass
+
+
+def test_summary_links_and_deployment(tmp):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    here = f"http://127.0.0.1:{server.server_port}"
+
+    write(f"{tmp}/s/tests/main/bundle.json", json.dumps(BUNDLE))
+    write(f"{tmp}/s/tests/pr-1/bundle.json", json.dumps(BUNDLE))
+    result = run(f"{TOOLS}/site-summary.py", f"{tmp}/s", "https://b.example/x/")
+    assert result.returncode == 0, result.stderr
+    assert "(https://b.example/x/index.html): 2 tests in 1 suites" in result.stdout, result.stdout
+    assert "(https://b.example/x/index.html?build=pr-1)" in result.stdout, result.stdout
+
+    write(f"{tmp}/junit.xml", JUNIT)
+    links = f"{TOOLS}/test-links.py"
+    # The bundle comes from the site; a report that does not exist is skipped.
+    result = run(links, "--title", "FPGA", f"{here}/site/index.html", f"{tmp}/junit.xml", f"{tmp}/none.xml")
+    assert result.returncode == 0, result.stderr
+    assert "### FPGA: 2 failed tests" in result.stdout, result.stdout
+    assert f"- [`mod::fails`]({here}/site/index.html?suite=pkg::suite&test=mod::fails)" in result.stdout, result.stdout
+    assert "- `mod::host_only` (not built for the browser)" in result.stdout, result.stdout
+    assert "mod::passes" not in result.stdout
+    # A site that is not published yet: every failed test gets a link.
+    result = run(links, "--build", "pr-1", f"{here}/later/index.html", f"{tmp}/junit.xml")
+    assert result.returncode == 0, result.stderr
+    assert f"({here}/later/index.html?build=pr-1&suite=pkg::suite&test=mod::host_only)" in result.stdout, result.stdout
+    assert "may not work yet" in result.stdout
+    write(f"{tmp}/passed.xml", '<testsuites><testsuite name="pkg::suite"><testcase name="a"/></testsuite></testsuites>')
+    result = run(links, f"{here}/site/index.html", f"{tmp}/passed.xml")
+    assert "No test failed. [Run any test in the browser]" in result.stdout, result.stdout
+    result = run(links, f"{here}/site/index.html", f"{tmp}/none.xml")
+    assert result.returncode == 0 and "No test failed" not in result.stdout and "[Run any test" in result.stdout
+
+    env = dict(os.environ, GITHUB_API_URL=here, GITHUB_REPOSITORY="o/r", GH_TOKEN="t0ken",
+               GITHUB_SERVER_URL="https://github.example", GITHUB_RUN_ID="42")
+    result = run(f"{TOOLS}/create-deployment.py", "browser-tests", "abc123", "https://b.example/x/index.html", env=env)
+    assert result.returncode == 0, result.stderr
+    (path, auth, deployment), (status_path, _, status) = Api.posts
+    assert (path, auth) == ("/repos/o/r/deployments", "Bearer t0ken")
+    assert (deployment["ref"], deployment["environment"]) == ("abc123", "browser-tests")
+    assert deployment["required_contexts"] == [] and deployment["auto_merge"] is False
+    assert status_path == "/repos/o/r/deployments/7/statuses"
+    assert status["state"] == "success" and status["environment_url"] == "https://b.example/x/index.html"
+    assert status["log_url"] == "https://github.example/o/r/actions/runs/42"
+    # An API that cannot be reached is an error for the caller to report.
+    server.shutdown()
+    result = run(f"{TOOLS}/create-deployment.py", "e", "abc123", "https://b.example", env=env)
+    assert result.returncode != 0
+
+
 with tempfile.TemporaryDirectory() as tmp:
     test_copy(tmp)
     test_page_and_upload(tmp)
+    test_summary_links_and_deployment(tmp)
 print("PASS")

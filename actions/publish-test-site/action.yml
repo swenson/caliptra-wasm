@@ -18,8 +18,18 @@ inputs:
   run-id:
     description: The workflow run that uploaded the artifact.
     default: ${{ github.event.workflow_run.id }}
+  environment:
+    description: >-
+      Record the upload as a GitHub deployment of `commit` to this
+      environment. The job needs `deployments: write`. Default: none.
+    default: ''
+  commit:
+    description: The commit that the deployment is of.
+    default: ${{ github.event.workflow_run.head_sha }}
   github-token:
-    description: A token that can read the run's artifacts (actions:read).
+    description: >-
+      A token that can read the run's artifacts (`actions: read`) and, with
+      `environment`, create the deployment.
     default: ${{ github.token }}
 
 outputs:
@@ -52,4 +62,17 @@ runs:
         "$tools/write-test-page.sh" "$SITE_DIR"
         url="$("$tools/upload-test-site.sh" "$SITE_DIR" "$GCS")"
         echo "url=$url" >> "$GITHUB_OUTPUT"
-        echo "Published the integration tests at $url/index.html" >> "$GITHUB_STEP_SUMMARY"
+        "$tools/site-summary.py" "$SITE_DIR" "$url" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Record the deployment
+      if: inputs.environment != ''
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        COMMIT: ${{ inputs.commit }}
+        URL: ${{ steps.upload.outputs.url }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      # The site is up either way.
+      run: |
+        "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$URL/index.html" ||
+          echo "::warning::The site was not recorded as a deployment."

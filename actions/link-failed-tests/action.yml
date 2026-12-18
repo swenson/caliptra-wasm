@@ -1,0 +1,44 @@
+# Licensed under the Apache-2.0 license
+name: Link failed Caliptra tests to the browser
+description: >-
+  Write links to the job's summary that rerun each failed test of a
+  cargo-nextest JUnit report in the browser, on a site that build-test-site
+  or publish-test-site published for the same commit.
+
+inputs:
+  junit:
+    description: >-
+      cargo-nextest JUnit reports of the commit, separated by spaces or
+      newlines. One that does not exist is skipped.
+    required: true
+  url:
+    description: >-
+      The address of the commit's site, as build-test-site or
+      publish-test-site gives it. The site may be published later.
+    required: true
+  name:
+    description: The name of the site's bundle.
+    default: main
+  title:
+    description: What ran the tests, such as the job's name, for the heading.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # A failure here is a warning: the links are an extra to the tests.
+    - name: Link the failed tests
+      shell: bash
+      env:
+        JUNIT: ${{ inputs.junit }}
+        URL: ${{ inputs.url }}
+        NAME: ${{ inputs.name }}
+        TITLE: ${{ inputs.title }}
+      run: |
+        # Word splitting gives the reports; no globbing.
+        set -f
+        if links="$("$GITHUB_ACTION_PATH/../../tools/test-links.py" --build "$NAME" --title "$TITLE" "${URL%/}/index.html" $JUNIT)"; then
+          echo "$links" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "::warning::The failed tests were not linked to the browser."
+        fi
