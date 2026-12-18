@@ -3,17 +3,10 @@
 name: Deploy to GitHub Pages
 
 on:
-  push:
-    branches: [main]
-  # Build and boot-test pull requests too; only pushes to main deploy.
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Allow only one concurrent deployment, but let in-progress runs finish.
 concurrency:
@@ -23,7 +16,7 @@ concurrency:
 env:
   # Where this workflow's repository has these files: its root here, or the
   # directory's name in a repository that holds them in one.
-  WASM_DIR: .
+  WASM_DIR: caliptra-wasm
 
 jobs:
   build:
@@ -119,21 +112,3 @@ jobs:
         # The PK hash calculator and the Debug unlock page, without WebCrypto
         # and the clipboard API, checked against Node's crypto.
         run: node tests/browser/calculators-test.mjs
-
-      - name: Upload Pages artifact
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: ${{ env.WASM_DIR }}/www
-
-  deploy:
-    needs: build
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4

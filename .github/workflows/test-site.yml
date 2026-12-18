@@ -21,10 +21,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout caliptra-wasm
+      - name: Checkout the repository that holds caliptra-wasm/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: caliptra-wasm
 
       - name: Checkout caliptra-sw
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
