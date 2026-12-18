@@ -267,15 +267,19 @@ caliptra-sw's:
 - `actions/link-failed-tests` reads a test job's JUnit report and writes a
   link for each failed test to the job's summary.
 
-Pin each to a commit of this repository, `<commit>` in the examples. They
-assume two repository variables: `TEST_SITE_GCS` is `gs://<bucket>`, and
-`TEST_SITE_URL` is `https://<bucket>.storage.googleapis.com`. The bucket is
-described further down.
+Pin each to a commit of this repository, `<commit>` in the examples. The
+examples assume three repository variables: `TEST_SITE_GCS` is
+`gs://<bucket>/caliptra-sw`, `TEST_SITE_URL` is
+`https://<bucket>.storage.googleapis.com/caliptra-sw`, and
+`GCP_WORKLOAD_IDENTITY_PROVIDER` names the provider that the job signs in to
+Google Cloud with. The bucket and the provider are described further down.
+
+The actions agree on where a commit's site is: under the bucket's prefix at
+`<commit>` for a push, and at `pr/<head commit>` for a pull request.
 
 A separate workflow builds and publishes the site for pushes and pull
-requests, so the site is there whether or not the tests pass. Every step has
-`continue-on-error`, so a failure here leaves the job and the pull request
-green:
+requests, so the site is there whether or not the tests pass. A site that
+cannot be built or published is a warning, so this job stays green:
 
 ```yaml
 name: Browser site
@@ -292,41 +296,22 @@ jobs:
       contents: read
       id-token: write     # to sign in to Google Cloud
       deployments: write
-    env:
-      # A pull request from a fork cannot sign in.
-      PUBLISH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@<commit>
-      - uses: google-github-actions/auth@<commit>
-        if: env.PUBLISH == 'true'
-        continue-on-error: true
-        with:
-          workload_identity_provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
       - uses: swenson/caliptra-wasm/actions/build-test-site@<commit>
-        id: site
-        continue-on-error: true
         with:
-          # <TEST_SITE_GCS>/pr/<head commit> for a pull request, and
-          # <TEST_SITE_GCS>/<commit> for a push.
-          gcs: ${{ env.PUBLISH == 'true' && format('{0}/{1}', vars.TEST_SITE_GCS, github.event.pull_request.head.sha && format('pr/{0}', github.event.pull_request.head.sha) || github.sha) || '' }}
-          environment: ${{ github.event_name == 'pull_request' && 'browser-tests-preview' || 'browser-tests' }}
-      # A fork's site, for the publish workflow below.
-      - uses: actions/upload-artifact@<commit>
-        if: env.PUBLISH != 'true' && steps.site.outputs.site != ''
-        continue-on-error: true
-        with:
-          name: caliptra-test-site
-          path: ${{ steps.site.outputs.site }}
+          gcs: ${{ vars.TEST_SITE_GCS }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          environment: browser-tests
 ```
 
-The site of a push is then at `<TEST_SITE_URL>/<commit>/index.html`, and a
-pull request's at `<TEST_SITE_URL>/pr/<head commit>/index.html`. The job's
-summary links to it.
+The job's summary links to the site, and the commit gets a deployment to
+`browser-tests`, or to `browser-tests-preview` for a pull request.
 
-A pull request from a fork gets no credentials, so its job cannot sign in. It
-keeps the directory as an artifact, and a second workflow publishes that.
-GitHub runs a `workflow_run` workflow from the default branch with the
-repository's credentials, whatever the pull request changed:
+A pull request from a fork gets no credentials, so its job cannot sign in.
+The action then keeps the directory as an artifact, and a second workflow
+publishes that. GitHub runs a `workflow_run` workflow from the default branch
+with the repository's credentials, whatever the pull request changed:
 
 ```yaml
 name: Publish browser site
@@ -348,13 +333,11 @@ jobs:
       id-token: write
       deployments: write
     steps:
-      - uses: google-github-actions/auth@<commit>
-        with:
-          workload_identity_provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
       - uses: swenson/caliptra-wasm/actions/publish-test-site@<commit>
         with:
-          gcs: ${{ vars.TEST_SITE_GCS }}/pr/${{ github.event.workflow_run.head_sha }}
-          environment: browser-tests-preview
+          gcs: ${{ vars.TEST_SITE_GCS }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          environment: browser-tests
 ```
 
 Add one step after the tests to each job that runs them with cargo-nextest,
@@ -363,10 +346,9 @@ in the emulator or on an FPGA. It needs no credentials:
 ```yaml
 - uses: swenson/caliptra-wasm/actions/link-failed-tests@<commit>
   if: success() || failure()
-  continue-on-error: true
   with:
     junit: /tmp/junit.xml
-    url: ${{ vars.TEST_SITE_URL }}/${{ github.event.pull_request.head.sha && format('pr/{0}', github.event.pull_request.head.sha) || github.sha }}
+    url: ${{ vars.TEST_SITE_URL }}
     title: sw-emulator
 ```
 
@@ -384,30 +366,36 @@ in the emulator.
 | `site` | Directory to write to. Bundles with different names can share it. | `caliptra-test-site` in the runner's temporary directory |
 | `suites` | Space-separated `package:test-target` pairs to build. | the list in `tools/build-test-bundle.sh` |
 | `firmware` | Directory of the ELF files that `cargo run -p caliptra-builder -- --all_elfs` wrote. | they are built in the job |
-| `gcs` | `gs://BUCKET[/PATH]` to upload the directory to. | no upload |
-| `environment` | With `gcs`, the GitHub environment that the upload is recorded as a deployment to. | no deployment |
+| `gcs` | `gs://BUCKET[/PREFIX]` to upload the directory under. A pull request from a fork is not uploaded. | no upload |
+| `path` | Where under `gcs` the site goes. | `pr/<head commit>` for a pull request, or else the workflow's commit |
+| `workload-identity-provider` | The provider to sign in to Google Cloud with before the upload. | the job has signed in already |
+| `service-account` | The service account to sign in as, if the provider does not grant the repository access itself. | none |
+| `environment` | The GitHub environment that the upload is recorded as a deployment to, or `<environment>-preview` for a pull request. | no deployment |
 | `commit` | The commit that the deployment is of. | the pull request's head, or else the workflow's commit |
 | `github-token` | A token that can create the deployment. | the job's token |
+| `artifact` | The name of the artifact that keeps the directory when it is not uploaded to a bucket. Empty for none. | `caliptra-test-site` |
+| `strict` | `true` fails the step if the site is not built or not published. | `false`: a warning |
 
-Its outputs are `site`, the directory, and `url`, the address that `gcs`
-gave. Notes:
+Its outputs are `site`, the directory, and `url`, the site's address if it
+was uploaded. Notes:
 
 - The job needs rustup and a checkout that builds for wasm32 (see above).
   The action sets up Node itself, and caches wasi-sdk and the OpenSSL build.
 - `CALIPTRA_HW_REV`, `CPTRA_CI_ROM_VERSION` and `CPTRA_ROM_TYPE` come from
   the job's environment, as for `cargo test` in caliptra-sw. The bundle gives
   them to the tests.
-- The action has no credentials of its own. With `gcs` it runs `gcloud` with
-  what the job signed in as.
 
 #### `publish-test-site`
 
 | Input | What it is | Default |
 |---|---|---|
-| `gcs` | `gs://BUCKET[/PATH]` to upload to. Build `PATH` from the run's event, as in the example, and never from the artifact's contents. | required |
+| `gcs` | `gs://BUCKET[/PREFIX]` to upload under: what the building job gave `build-test-site`. | required |
+| `path` | Where under `gcs` the site goes. Take it from what GitHub says about the run, never from the artifact's contents. | `pr/<head commit>` of the run that started this workflow |
+| `workload-identity-provider` | The provider to sign in to Google Cloud with. | the job has signed in already |
+| `service-account` | The service account to sign in as. | none |
 | `artifact` | The name that the building job gave the artifact. | `caliptra-test-site` |
 | `run-id` | The run that uploaded the artifact. | the run that started this workflow |
-| `environment` | The GitHub environment that the upload is recorded as a deployment to. | no deployment |
+| `environment` | As for `build-test-site`. The deployment is to `<environment>-preview`. | no deployment |
 | `commit` | The commit that the deployment is of. | the head commit of the run that started this workflow |
 | `github-token` | A token that can read the run's artifacts and create the deployment. | the job's token |
 
@@ -426,7 +414,8 @@ stranger wrote:
 | Input | What it is | Default |
 |---|---|---|
 | `junit` | cargo-nextest JUnit reports, separated by spaces or newlines. One that does not exist is skipped. | required |
-| `url` | The address of the commit's site. | required |
+| `url` | The address that the sites are published under: `https://BUCKET.storage.googleapis.com/PREFIX` for a `gcs` of `gs://BUCKET/PREFIX`. | required |
+| `path` | Where under `url` the commit's site is. | as for `build-test-site` |
 | `name` | The bundle's name, as given to `build-test-site`. | `main` |
 | `title` | What ran the tests, for the heading. | none |
 
@@ -442,8 +431,8 @@ The bucket needs:
 - objects that anyone can read (`roles/storage.objectViewer` for `allUsers`);
 - a grant that lets the job create and replace objects
   (`roles/storage.objectAdmin` on the bucket), to the repository's identity
-  in a Workload Identity Federation pool or to a service account that the
-  sign-in step names;
+  in a Workload Identity Federation pool or to a service account that
+  `service-account` names;
 - a lifecycle rule, if old builds should be deleted.
 
 These commands set that up for one repository, with a pool named `github`:

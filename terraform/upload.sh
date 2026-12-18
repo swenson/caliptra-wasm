@@ -1,4 +1,6 @@
 #!/bin/bash
+# Licensed under the Apache-2.0 license
+#
 # Upload the static site contents to Azure Storage static website
 # Run this after terraform apply
 
