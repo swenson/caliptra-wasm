@@ -220,10 +220,10 @@ tools/build-test-bundle.sh ~/src/caliptra-sw pr-123   # into www/tests/pr-123/
 ```
 
 The script needs a checkout that builds for wasm32: upstream caliptra-sw
-`main` with
-[chipsalliance/caliptra-sw#4592](https://github.com/chipsalliance/caliptra-sw/pull/4592)
-applied. Without that change, `caliptra-builder` and `caliptra-common` depend
-on crates that do not build for wasm32.
+`main` from `f30291df`
+([chipsalliance/caliptra-sw#4592](https://github.com/chipsalliance/caliptra-sw/pull/4592))
+on. In older commits and on the release branches, `caliptra-builder` and
+`caliptra-common` depend on crates that do not build for wasm32.
 
 The page lists every test in the binaries, so a new test in caliptra-sw needs
 no change in this repository. How a test runs:
