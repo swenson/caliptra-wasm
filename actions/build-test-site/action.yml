@@ -31,13 +31,31 @@ inputs:
     default: ''
   gcs:
     description: >-
-      gs://BUCKET[/PATH] to upload the site to, with gcloud and the
-      credentials that the job has set up. Default: no upload.
+      gs://BUCKET[/PREFIX] to upload the site under, at `path`. A pull
+      request from a fork cannot sign in, so its site is not uploaded.
+      Default: no upload.
+    default: ''
+  path:
+    description: >-
+      Where under `gcs` the site goes. Default: pr/<head commit> for a pull
+      request, and the workflow's commit otherwise.
+    default: ${{ github.event.pull_request.head.sha && format('pr/{0}', github.event.pull_request.head.sha) || github.sha }}
+  workload-identity-provider:
+    description: >-
+      The Workload Identity Federation provider to sign in to Google Cloud
+      with before the upload. The job needs `id-token: write`. Default: the
+      job has signed in already.
+    default: ''
+  service-account:
+    description: >-
+      The service account to sign in as, if the provider does not grant the
+      repository access itself.
     default: ''
   environment:
     description: >-
-      With `gcs`, record the upload as a GitHub deployment of `commit` to
-      this environment. The job needs `deployments: write`. Default: none.
+      Record the upload as a GitHub deployment of `commit` to this
+      environment, or to <environment>-preview for a pull request. The job
+      needs `deployments: write`. Default: none.
     default: ''
   commit:
     description: The commit that the deployment is of.
@@ -45,6 +63,16 @@ inputs:
   github-token:
     description: A token that can create the deployment.
     default: ${{ github.token }}
+  artifact:
+    description: >-
+      The name of the artifact that keeps the site when it is not uploaded
+      to a bucket, for publish-test-site or to download. Empty for none.
+    default: caliptra-test-site
+  strict:
+    description: >-
+      Fail the step if the site is not built or not published. By default
+      that is a warning, so that the site cannot fail a job.
+    default: 'false'
 
 outputs:
   site:
@@ -52,20 +80,34 @@ outputs:
     value: ${{ steps.build.outputs.site }}
   url:
     description: >-
-      The address of the site, if `gcs` was given. The page is index.html
+      The address of the site, if it was uploaded. The page is index.html
       there.
     value: ${{ steps.upload.outputs.url }}
 
 runs:
   using: composite
+  # Each step may fail; the last one reports it.
   steps:
+    - name: Decide whether to upload
+      id: plan
+      shell: bash
+      env:
+        GCS: ${{ inputs.gcs }}
+        FORK: ${{ github.event.pull_request != null && github.event.pull_request.head.repo.full_name != github.repository }}
+      run: |
+        if [ -n "$GCS" ] && [ "$FORK" != true ]; then
+          echo "upload=true" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Set up Node
+      continue-on-error: true
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: 22
 
     - name: Name the wasi-sdk and OpenSSL cache
       id: cache-key
+      continue-on-error: true
       shell: bash
       env:
         SW_DIR: ${{ inputs.caliptra-sw }}
@@ -76,6 +118,8 @@ runs:
         echo "key=caliptra-wasm-wasi-$script-$openssl" >> "$GITHUB_OUTPUT"
 
     - name: Cache wasi-sdk and OpenSSL
+      if: steps.cache-key.outputs.key != ''
+      continue-on-error: true
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/caliptra-wasm/wasi
@@ -83,6 +127,7 @@ runs:
 
     - name: Build the tests and the site
       id: build
+      continue-on-error: true
       shell: bash
       env:
         SW_DIR: ${{ inputs.caliptra-sw }}
@@ -98,24 +143,37 @@ runs:
         "$GITHUB_ACTION_PATH/../../tools/build-test-bundle.sh" "$SW_DIR" "$NAME"
         echo "site=$(cd "$SITE_DIR" && pwd)" >> "$GITHUB_OUTPUT"
 
+    # After the build, so that its credentials file is not in the checkout
+    # that the bundle describes.
+    - name: Sign in to Google Cloud
+      id: auth
+      if: steps.plan.outputs.upload == 'true' && inputs.workload-identity-provider != '' && steps.build.outcome == 'success'
+      continue-on-error: true
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+
     - name: Upload the site
       id: upload
-      if: inputs.gcs != ''
+      if: steps.plan.outputs.upload == 'true' && steps.build.outcome == 'success' && steps.auth.outcome != 'failure'
+      continue-on-error: true
       shell: bash
       env:
         SITE_DIR: ${{ steps.build.outputs.site }}
         GCS: ${{ inputs.gcs }}
+        DEST: ${{ inputs.path }}
       run: |
         tools="$GITHUB_ACTION_PATH/../../tools"
-        url="$("$tools/upload-test-site.sh" "$SITE_DIR" "$GCS")"
+        url="$("$tools/upload-test-site.sh" "$SITE_DIR" "${GCS%/}${DEST:+/$DEST}")"
         echo "url=$url" >> "$GITHUB_OUTPUT"
         "$tools/site-summary.py" "$SITE_DIR" "$url" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Record the deployment
-      if: inputs.gcs != '' && inputs.environment != ''
+      if: steps.upload.outcome == 'success' && inputs.environment != ''
       shell: bash
       env:
-        ENVIRONMENT: ${{ inputs.environment }}
+        ENVIRONMENT: ${{ inputs.environment }}${{ github.event.pull_request != null && '-preview' || '' }}
         COMMIT: ${{ inputs.commit }}
         URL: ${{ steps.upload.outputs.url }}
         GH_TOKEN: ${{ inputs.github-token }}
@@ -123,3 +181,29 @@ runs:
       run: |
         "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$URL/index.html" ||
           echo "::warning::The site was not recorded as a deployment."
+
+    - name: Keep the site as an artifact
+      id: artifact
+      if: inputs.artifact != '' && steps.build.outcome == 'success' && steps.upload.outcome != 'success'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.build.outputs.site }}
+        retention-days: 3
+
+    - name: Report a failure
+      if: >-
+        steps.build.outcome != 'success' || steps.auth.outcome == 'failure' ||
+        steps.upload.outcome == 'failure' || steps.artifact.outcome == 'failure'
+      shell: bash
+      env:
+        STRICT: ${{ inputs.strict }}
+        BUILD: ${{ steps.build.outcome }}
+      run: |
+        if [ "$BUILD" = success ]; then what="built but not published"; else what="not built"; fi
+        if [ "$STRICT" = true ]; then
+          echo "::error::The integration tests were $what for the browser."
+          exit 1
+        fi
+        echo "::warning::The integration tests were $what for the browser. The job's other steps are not affected."
