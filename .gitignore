@@ -13,6 +13,8 @@
 /ca/pkg/
 /www/ca/
 /www/versions.json
+# Integration test builds (tools/build-test-bundle.sh)
+/www/tests/
 Cargo.lock
 primary_flash
 secondary_flash

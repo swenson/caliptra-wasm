@@ -1,0 +1,125 @@
+# Licensed under the Apache-2.0 license
+name: Build Caliptra integration tests for the browser
+description: >-
+  Compile a caliptra-sw checkout's integration tests to WebAssembly and write
+  a static site that runs them in the browser.
+
+inputs:
+  caliptra-sw:
+    description: Path of the caliptra-sw checkout.
+    default: .
+  name:
+    description: >-
+      The build's name in the page's address (?build=). Letters, digits, "_",
+      "." and "-".
+    default: main
+  site:
+    description: >-
+      Directory to write the site to. Builds with different names can share
+      it. Default: caliptra-test-site in the runner's temporary directory.
+    default: ''
+  suites:
+    description: >-
+      Space-separated package:test-target pairs to build. Default: the list in
+      tools/build-test-bundle.sh.
+    default: ''
+  firmware:
+    description: >-
+      Directory of the firmware ELF files that
+      `cargo run -p caliptra-builder -- --all_elfs` wrote. Default: the
+      CALIPTRA_PREBUILT_FW_DIR variable, or else they are built here.
+    default: ''
+  gcs:
+    description: >-
+      gs://BUCKET[/PATH] to upload the site to, with gcloud and the
+      credentials that the job has set up. Default: no upload.
+    default: ''
+  environment:
+    description: >-
+      With `gcs`, record the upload as a GitHub deployment of `commit` to
+      this environment. The job needs `deployments: write`. Default: none.
+    default: ''
+  commit:
+    description: The commit that the deployment is of.
+    default: ${{ github.event.pull_request.head.sha || github.sha }}
+  github-token:
+    description: A token that can create the deployment.
+    default: ${{ github.token }}
+
+outputs:
+  site:
+    description: The directory that the site was written to.
+    value: ${{ steps.build.outputs.site }}
+  url:
+    description: >-
+      The address of the site, if `gcs` was given. The page is index.html
+      there.
+    value: ${{ steps.upload.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22
+
+    - name: Name the wasi-sdk and OpenSSL cache
+      id: cache-key
+      shell: bash
+      env:
+        SW_DIR: ${{ inputs.caliptra-sw }}
+      # The script names the wasi-sdk version and Cargo.lock the OpenSSL one.
+      run: |
+        script="$(sha256sum "$GITHUB_ACTION_PATH/../../tools/build-test-bundle.sh" | cut -c1-16)"
+        openssl="$(grep -A1 '^name = "openssl-src"$' "$SW_DIR/Cargo.lock" | sed -n 's/^version = "\(.*\)"$/\1/p')"
+        echo "key=caliptra-wasm-wasi-$script-$openssl" >> "$GITHUB_OUTPUT"
+
+    - name: Cache wasi-sdk and OpenSSL
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/caliptra-wasm/wasi
+        key: ${{ steps.cache-key.outputs.key }}
+
+    - name: Build the tests and the site
+      id: build
+      shell: bash
+      env:
+        SW_DIR: ${{ inputs.caliptra-sw }}
+        NAME: ${{ inputs.name }}
+        SITE_DIR: ${{ inputs.site }}
+        SUITES: ${{ inputs.suites }}
+        FIRMWARE: ${{ inputs.firmware }}
+      run: |
+        export SITE_DIR="${SITE_DIR:-$RUNNER_TEMP/caliptra-test-site}"
+        if [ -n "$FIRMWARE" ]; then
+          export CALIPTRA_PREBUILT_FW_DIR="$FIRMWARE"
+        fi
+        "$GITHUB_ACTION_PATH/../../tools/build-test-bundle.sh" "$SW_DIR" "$NAME"
+        echo "site=$(cd "$SITE_DIR" && pwd)" >> "$GITHUB_OUTPUT"
+
+    - name: Upload the site
+      id: upload
+      if: inputs.gcs != ''
+      shell: bash
+      env:
+        SITE_DIR: ${{ steps.build.outputs.site }}
+        GCS: ${{ inputs.gcs }}
+      run: |
+        tools="$GITHUB_ACTION_PATH/../../tools"
+        url="$("$tools/upload-test-site.sh" "$SITE_DIR" "$GCS")"
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        "$tools/site-summary.py" "$SITE_DIR" "$url" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Record the deployment
+      if: inputs.gcs != '' && inputs.environment != ''
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        COMMIT: ${{ inputs.commit }}
+        URL: ${{ steps.upload.outputs.url }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      # The site is up either way.
+      run: |
+        "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$URL/index.html" ||
+          echo "::warning::The site was not recorded as a deployment."

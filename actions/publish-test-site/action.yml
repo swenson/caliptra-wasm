@@ -1,0 +1,78 @@
+# Licensed under the Apache-2.0 license
+name: Publish Caliptra integration tests from another workflow run
+description: >-
+  Take a site that build-test-site wrote in a workflow run without
+  credentials, such as a pull request's, and upload its bundles with this
+  repository's page to a Google Cloud Storage bucket.
+
+inputs:
+  gcs:
+    description: >-
+      gs://BUCKET[/PATH] to upload to, with gcloud and the credentials that
+      the job has set up. Take PATH from what GitHub says about the run, such
+      as github.event.workflow_run.head_sha, and not from the artifact.
+    required: true
+  artifact:
+    description: The name of the artifact that holds the site directory.
+    default: caliptra-test-site
+  run-id:
+    description: The workflow run that uploaded the artifact.
+    default: ${{ github.event.workflow_run.id }}
+  environment:
+    description: >-
+      Record the upload as a GitHub deployment of `commit` to this
+      environment. The job needs `deployments: write`. Default: none.
+    default: ''
+  commit:
+    description: The commit that the deployment is of.
+    default: ${{ github.event.workflow_run.head_sha }}
+  github-token:
+    description: >-
+      A token that can read the run's artifacts (`actions: read`) and, with
+      `environment`, create the deployment.
+    default: ${{ github.token }}
+
+outputs:
+  url:
+    description: The address of the site. The page is index.html there.
+    value: ${{ steps.upload.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download the site
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        run-id: ${{ inputs.run-id }}
+        github-token: ${{ inputs.github-token }}
+        path: ${{ runner.temp }}/caliptra-test-site-artifact
+
+    - name: Check the bundles, add the page and upload
+      id: upload
+      shell: bash
+      env:
+        ARTIFACT_DIR: ${{ runner.temp }}/caliptra-test-site-artifact
+        SITE_DIR: ${{ runner.temp }}/caliptra-test-site-checked
+        GCS: ${{ inputs.gcs }}
+      run: |
+        tools="$GITHUB_ACTION_PATH/../../tools"
+        rm -rf "$SITE_DIR"
+        "$tools/copy-test-bundles.py" "$ARTIFACT_DIR" "$SITE_DIR"
+        "$tools/write-test-page.sh" "$SITE_DIR"
+        url="$("$tools/upload-test-site.sh" "$SITE_DIR" "$GCS")"
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        "$tools/site-summary.py" "$SITE_DIR" "$url" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Record the deployment
+      if: inputs.environment != ''
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        COMMIT: ${{ inputs.commit }}
+        URL: ${{ steps.upload.outputs.url }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      # The site is up either way.
+      run: |
+        "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$URL/index.html" ||
+          echo "::warning::The site was not recorded as a deployment."

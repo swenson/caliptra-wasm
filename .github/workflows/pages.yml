@@ -90,6 +90,11 @@ jobs:
         # runtime milestones. Blocks the deploy if any run fails.
         run: node tests/browser/boot-test.mjs
 
+      - name: Test site tools test
+        # The scripts behind actions/build-test-site and
+        # actions/publish-test-site, with a stand-in for gcloud.
+        run: tests/test-site-tools-test.py
+
       - name: Test CA unit tests
         # The CA's own tests. Its OpenSSL interoperability test runs where
         # the openssl command has ML-DSA (3.5 or later) and is skipped
