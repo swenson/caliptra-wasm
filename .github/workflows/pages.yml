@@ -20,9 +20,17 @@ concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Where this workflow's repository has these files: its root here, or the
+  # directory's name in a repository that holds them in one.
+  WASM_DIR: .
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.WASM_DIR }}
     steps:
       - name: Checkout caliptra-wasm
         uses: actions/checkout@v4
@@ -51,7 +59,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('versions/*/Cargo.toml', 'versions/*/tools/Cargo.toml', 'ca/Cargo.toml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles(format('{0}/versions/*/Cargo.toml', env.WASM_DIR), format('{0}/versions/*/tools/Cargo.toml', env.WASM_DIR), format('{0}/ca/Cargo.toml', env.WASM_DIR)) }}
           restore-keys: |
             cargo-${{ runner.os }}-
 
@@ -62,7 +70,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/caliptra-mcu-sw/releases
-          key: caliptra-releases-${{ hashFiles('versions/*/firmware.json') }}
+          key: caliptra-releases-${{ hashFiles(format('{0}/versions/*/firmware.json', env.WASM_DIR)) }}
 
       - name: Build site
         env:
@@ -116,7 +124,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: www
+          path: ${{ env.WASM_DIR }}/www
 
   deploy:
     needs: build

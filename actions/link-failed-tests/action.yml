@@ -13,9 +13,16 @@ inputs:
     required: true
   url:
     description: >-
-      The address of the commit's site, as build-test-site or
-      publish-test-site gives it. The site may be published later.
+      The address that the sites are published under: for a `gcs` of
+      gs://BUCKET/PREFIX, https://BUCKET.storage.googleapis.com/PREFIX. The
+      commit's site may be published later.
     required: true
+  path:
+    description: >-
+      Where under `url` the commit's site is, as for build-test-site.
+      Default: pr/<head commit> for a pull request, and the workflow's
+      commit otherwise.
+    default: ${{ github.event.pull_request.head.sha && format('pr/{0}', github.event.pull_request.head.sha) || github.sha }}
   name:
     description: The name of the site's bundle.
     default: main
@@ -32,12 +39,13 @@ runs:
       env:
         JUNIT: ${{ inputs.junit }}
         URL: ${{ inputs.url }}
+        DEST: ${{ inputs.path }}
         NAME: ${{ inputs.name }}
         TITLE: ${{ inputs.title }}
       run: |
         # Word splitting gives the reports; no globbing.
         set -f
-        if links="$("$GITHUB_ACTION_PATH/../../tools/test-links.py" --build "$NAME" --title "$TITLE" "${URL%/}/index.html" $JUNIT)"; then
+        if links="$("$GITHUB_ACTION_PATH/../../tools/test-links.py" --build "$NAME" --title "$TITLE" "${URL%/}${DEST:+/$DEST}/index.html" $JUNIT)"; then
           echo "$links" >> "$GITHUB_STEP_SUMMARY"
         else
           echo "::warning::The failed tests were not linked to the browser."
