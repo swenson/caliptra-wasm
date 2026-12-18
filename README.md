@@ -257,8 +257,9 @@ tools/wasm-test.mjs www/tests/main test_aes_gcm_simple
 
 The composite action `actions/build-test-site` runs the script in a GitHub
 Actions job. It writes a directory that any static host can serve, with only
-this page in it: `index.html`, the page's scripts, and the bundle in
-`tests/<name>/`. Pin the action to a commit of this repository:
+the Integration tests page in it: the page as `index.html`, its scripts, and
+the bundle in `tests/<name>/`. Pin the action to a commit of this repository,
+`<commit>` here:
 
 ```yaml
 - uses: swenson/caliptra-wasm/actions/build-test-site@<commit>
@@ -271,6 +272,8 @@ this page in it: `index.html`, the page's scripts, and the bundle in
 # The directory is ${{ steps.tests.outputs.site }}.
 ```
 
+The page is `index.html` at `url`, and the links to failed tests go there.
+
 Every input is optional:
 
 | Input | Meaning | Default |
@@ -280,20 +283,114 @@ Every input is optional:
 | `site` | Directory to write to. Bundles with different names can share it | `caliptra-test-site` in the runner's temporary directory |
 | `suites` | Space-separated `package:test-target` pairs to build | The list at the top of `tools/build-test-bundle.sh` |
 | `firmware` | Directory of the firmware ELF files that `cargo run -p caliptra-builder -- --all_elfs DIR` wrote, as caliptra-sw's CI does into `/tmp/caliptra-test-firmware` | `CALIPTRA_PREBUILT_FW_DIR`, or else the action builds them |
-| `junit` and `url` | A cargo-nextest JUnit report of the same commit, and the address that the directory will be served at. With both, the job's summary gets a link to each failed test | None |
+| `gcs` | `gs://BUCKET[/PATH]` to upload the directory to. See [Publishing to a bucket](#publishing-to-a-bucket) | No upload |
+| `url` | The address that the directory will be served at, if not the one that `gcs` gives | None |
+| `junit` | A cargo-nextest JUnit report of the same commit. With `gcs` or `url`, the job's summary gets a link to each failed test | None |
 
 - `CALIPTRA_HW_REV`, `CPTRA_CI_ROM_VERSION` and `CPTRA_ROM_TYPE` come from the
   job's environment, and the tests see the same values in the browser.
-- The action installs Node 22 and caches wasi-sdk and OpenSSL.
-- A pull request to caliptra-sw decides what is in its bundle. A bundle holds
-  data and WebAssembly only, and the page's scripts come from this repository
-  at the pinned commit, so the pull request cannot put a script on the site.
+- The action installs Node 22. It caches wasi-sdk, which it downloads, and
+  the OpenSSL that it builds with it.
+- Anyone can open a pull request to caliptra-sw, and the bundle comes from
+  the pull request's build. A bundle holds data and WebAssembly only, and the
+  page's scripts come from this repository at the pinned commit, so a pull
+  request cannot put a script of its own on the site.
 
-The script writes the same directory without the action when `SITE_DIR` is
-set:
+### Publishing to a bucket
+
+With `gcs`, the action uploads the directory to a Google Cloud Storage bucket
+that the calling workflow provides. The action has no credentials of its own:
+the job signs in first, here with Workload Identity Federation, and the action
+runs `gcloud` with what the job has.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+steps:
+  - uses: google-github-actions/auth@<commit>
+    with:
+      workload_identity_provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+      service_account: <account>@<project>.iam.gserviceaccount.com
+  - uses: swenson/caliptra-wasm/actions/build-test-site@<commit>
+    with:
+      gcs: gs://<bucket>/nightly/${{ github.sha }}
+      junit: /tmp/junit.xml
+```
+
+The site is then at
+`https://<bucket>.storage.googleapis.com/nightly/<commit>/index.html`. The
+bucket needs:
+
+- objects that anyone can read (`roles/storage.objectViewer` for `allUsers`);
+- an account for the job that may create and replace objects
+  (`roles/storage.objectAdmin` on the bucket);
+- a lifecycle rule, if old builds should be deleted.
+
+The files are stored gzip-compressed, and GCS serves them compressed to
+browsers.
+
+A pull request from a fork cannot do this. Its jobs get no credentials, so
+they cannot sign in. Two workflows share the work instead. GitHub runs a
+`workflow_run` workflow from the default branch with the repository's
+credentials, whatever the pull request changed:
+
+```yaml
+# The pull request's workflow builds, links to where the site will be, and
+# hands the directory over.
+- uses: swenson/caliptra-wasm/actions/build-test-site@<commit>
+  id: tests
+  with:
+    junit: /tmp/junit.xml
+    url: https://<bucket>.storage.googleapis.com/pr/${{ github.event.pull_request.head.sha }}
+- uses: actions/upload-artifact@<commit>
+  with:
+    name: caliptra-test-site
+    path: ${{ steps.tests.outputs.site }}
+```
+
+```yaml
+# A second workflow, on the default branch, publishes it.
+on:
+  workflow_run:
+    workflows: [Build and Test]   # the pull request workflow's name
+    types: [completed]
+permissions:
+  actions: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: google-github-actions/auth@<commit>
+        with: # as above
+      - uses: swenson/caliptra-wasm/actions/publish-test-site@<commit>
+        with:
+          gcs: gs://<bucket>/pr/${{ github.event.workflow_run.head_sha }}
+```
+
+`actions/publish-test-site` treats the artifact as something a stranger wrote:
+
+- It copies only `tests/<name>/bundle.json`, `<suite>.wasm` and
+  `fw/<image>.elf` files from it. Any other file in `tests/`, a link, or more
+  than 5000 files or 1 GiB fails the job before anything is uploaded.
+- The page and its scripts come from this repository, not from the artifact.
+- The path in the bucket comes from the workflow's `with:`. Use what GitHub
+  says about the run there, such as `github.event.workflow_run.head_sha`.
+
+Its other inputs are `artifact`, the artifact's name (default
+`caliptra-test-site`); `run-id`, the run that uploaded it (default: the run
+that started the workflow); and `github-token`, a token that can read that
+run's artifacts (default: the job's).
+
+### Without the actions
+
+The script writes the same directory when `SITE_DIR` is set, and
+`tools/upload-test-site.sh` uploads one:
 
 ```sh
 SITE_DIR=/tmp/site tools/build-test-bundle.sh ~/src/caliptra-sw pr-123
+tools/upload-test-site.sh /tmp/site gs://my-bucket/pr-123
 ```
 
 The **Integration test site** workflow (`.github/workflows/test-site.yml`)
@@ -386,8 +483,8 @@ directory with its own pins:
 - `www/tests.html`, `www/tests-page.js`, `www/test-worker.js`,
   `www/run-test.js` and `www/wasi.js`: the Integration tests page.
   `tools/build-test-bundle.sh` builds its bundles, `tools/wasm-test.mjs` runs
-  them in Node, and `actions/build-test-site/` is the action for another
-  repository's CI. See [Integration tests](#integration-tests).
+  them in Node, and `actions/build-test-site/` and
+  `actions/publish-test-site/` are the actions for another repository's CI. See [Integration tests](#integration-tests).
 - `www/`: the shared pages, plus `www/v<release>/` with each release's WASM
   module and default images, and `www/versions.json` listing what was built.
   The site icon's source is `www/favicon.svg`; after editing it, run
@@ -499,10 +596,14 @@ node tests/browser/calculators-test.mjs   # or --out DIR
 # tools/build-test-bundle.sh writes to www/tests/main/, so CI does not run it.
 node tests/browser/integration-tests-test.mjs   # or --out DIR
 TEST_SITE_DIR=/tmp/site node tests/browser/integration-tests-test.mjs   # a site built with SITE_DIR
+
+# The scripts that publish such a site: which files they take from a site that
+# another job built, and the gcloud command and address of an upload.
+tests/test-site-tools-test.py
 ```
 
-CI runs the test CA's tests, the mailbox command test and the three browser
-tests on every pull request and before each deploy.
+CI runs the test CA's tests, the mailbox command test, the three browser
+tests and the site tools test on every pull request and before each deploy.
 
 ## Benchmarks
 

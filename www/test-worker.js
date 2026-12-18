@@ -49,9 +49,13 @@ function rustFrames(stack) {
 
 self.onmessage = async ({ data: { base, bundle, suite, test, trace } }) => {
   try {
+    // Not compileStreaming, which needs the host to call the file
+    // application/wasm.
+    const response = await fetch(new URL(suite.module, base));
+    if (!response.ok) throw new Error(`${response.url}: HTTP ${response.status}`);
     const { result, error, firmware, trace: traceBytes } = runTest({
       bundle,
-      module: await WebAssembly.compileStreaming(fetch(new URL(suite.module, base))),
+      module: await WebAssembly.compile(await response.arrayBuffer()),
       test,
       trace,
       readFirmware: (name) => fetchSync(new URL(`fw/${name}`, base)),

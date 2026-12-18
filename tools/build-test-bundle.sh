@@ -199,13 +199,6 @@ with open(f"{out}/bundle.json", "w") as f:
 EOF
 
 if [ -n "${SITE_DIR:-}" ]; then
-    cp "$REPO_DIR"/www/{tests-page.js,test-worker.js,run-test.js,wasi.js,style.css} \
-        "$REPO_DIR"/www/{favicon.ico,favicon.svg,apple-touch-icon.png} "$SITE_DIR/"
-    # The header links to this site's other pages.
-    sed '/<header class="site-header">/,/<\/header>/d' "$REPO_DIR/www/tests.html" >"$SITE_DIR/index.html"
-    if grep -q 'site-nav' "$SITE_DIR/index.html"; then
-        echo "ERROR: www/tests.html still has its header's links in $SITE_DIR/index.html" >&2
-        exit 1
-    fi
+    "$REPO_DIR/tools/write-test-page.sh" "$SITE_DIR"
 fi
 du -sh "$OUT"
