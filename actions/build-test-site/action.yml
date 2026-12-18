@@ -11,8 +11,15 @@ inputs:
   name:
     description: >-
       The build's name in the page's address (?build=). Letters, digits, "_",
-      "." and "-".
+      "." and "-". Give each variant of a commit's tests its own: jobs that
+      differ in `features` or in CALIPTRA_HW_REV, CPTRA_CI_ROM_VERSION or
+      CPTRA_ROM_TYPE. They share the commit's site.
     default: main
+  features:
+    description: >-
+      Cargo features to build the tests with, separated by commas or spaces.
+      Each goes to the suites' packages that have it.
+    default: ''
   site:
     description: >-
       Directory to write the site to. Builds with different names can share
@@ -65,8 +72,9 @@ inputs:
     default: ${{ github.token }}
   artifact:
     description: >-
-      The name of the artifact that keeps the site when it is not uploaded
-      to a bucket, for publish-test-site or to download. Empty for none.
+      Keep the site as the artifact <artifact>-<name> when it is not
+      uploaded to a bucket, for publish-test-site or to download. Empty for
+      none.
     default: caliptra-test-site
   strict:
     description: >-
@@ -134,6 +142,7 @@ runs:
         NAME: ${{ inputs.name }}
         SITE_DIR: ${{ inputs.site }}
         SUITES: ${{ inputs.suites }}
+        FEATURES: ${{ inputs.features }}
         FIRMWARE: ${{ inputs.firmware }}
       run: |
         export SITE_DIR="${SITE_DIR:-$RUNNER_TEMP/caliptra-test-site}"
@@ -175,11 +184,11 @@ runs:
       env:
         ENVIRONMENT: ${{ inputs.environment }}${{ github.event.pull_request != null && '-preview' || '' }}
         COMMIT: ${{ inputs.commit }}
-        URL: ${{ steps.upload.outputs.url }}
+        PAGE: ${{ steps.upload.outputs.url }}/index.html${{ inputs.name != 'main' && format('?build={0}', inputs.name) || '' }}
         GH_TOKEN: ${{ inputs.github-token }}
       # The site is up either way.
       run: |
-        "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$URL/index.html" ||
+        "$GITHUB_ACTION_PATH/../../tools/create-deployment.py" "$ENVIRONMENT" "$COMMIT" "$PAGE" ||
           echo "::warning::The site was not recorded as a deployment."
 
     - name: Keep the site as an artifact
@@ -188,7 +197,7 @@ runs:
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ inputs.artifact }}
+        name: ${{ inputs.artifact }}-${{ inputs.name }}
         path: ${{ steps.build.outputs.site }}
         retention-days: 3
 

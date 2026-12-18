@@ -24,9 +24,18 @@
 #                             `cargo run -p caliptra-builder -- --all_elfs DIR`,
 #                             as CI does. Built here if unset, in several
 #                             minutes.
-#   CALIPTRA_HW_REV, CPTRA_CI_ROM_VERSION, CPTRA_ROM_TYPE
+#   FEATURES                  Cargo features to build the tests with,
+#                             separated by commas or spaces, such as
+#                             "slow_tests,itrng". Each goes to the suites'
+#                             packages that have it.
+#   CALIPTRA_HW_REV, CPTRA_CI_ROM_VERSION, CPTRA_ROM_TYPE,
+#   FIPS_TEST_ROM_EXP_VERSION
 #                             As for `cargo test` in caliptra-sw. The tests see
-#                             the same values in the browser.
+#                             the same values in the browser. The firmware
+#                             must be built with the same CALIPTRA_HW_REV.
+#
+# A bundle is one variant of the tests: one set of features and one value of
+# each variable above. Give each variant of a commit its own NAME.
 #   SITE_DIR                  Write a site of its own here, for hosting a build
 #                             somewhere else: the page as index.html and the
 #                             build in tests/<name>/. Builds with different
@@ -129,6 +138,19 @@ export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-L native=$OPENSSL/lib
     -C link-arg=-zstack-size=67108864 -C link-arg=--unresolved-symbols=ignore-all"
 CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="$(echo $CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS)"
 
+# The features that each suite's package has, of those asked for.
+FEATURES="$(echo "${FEATURES:-}" | tr ',' ' ')"
+package_features="$(cargo metadata --format-version 1 --locked --no-deps | SUITES="$SUITES" FEATURES="$FEATURES" python3 -c '
+import json, os, sys
+has = {p["name"]: set(p["features"]) for p in json.load(sys.stdin)["packages"]}
+wanted = os.environ["FEATURES"].split()
+packages = sorted({s.split(":")[0] for s in os.environ["SUITES"].split()})
+for feature in wanted:
+    if not any(feature in has[p] for p in packages):
+        sys.exit(f"ERROR: none of {packages} has the feature {feature}")
+for p in packages:
+    print(p, ",".join(f for f in wanted if f in has[p]))')"
+
 rm -rf "$OUT"
 mkdir -p "$OUT/fw"
 
@@ -138,8 +160,9 @@ cp Cargo.lock "$lock"
 trap 'cp "$lock" "$SW_DIR/Cargo.lock"; rm "$lock"' EXIT
 for suite in $SUITES; do
     package="${suite%%:*}" target="${suite##*:}"
-    echo "=== $package $target ==="
-    module="$(cargo test --target "$TARGET" -p "$package" --test "$target" --no-run \
+    features="$(echo "$package_features" | awk -v p="$package" '$1 == p { print $2 }')"
+    echo "=== $package $target${features:+ ($features)} ==="
+    module="$(cargo test --target "$TARGET" -p "$package" --test "$target" --no-run --features "$features" \
         --config "patch.'https://github.com/chipsalliance/caliptra-cfi.git'.caliptra-cfi-lib.path='$REPO_DIR/cfi-shim'" \
         --config profile.test.opt-level=2 --config profile.test.debug=false \
         --message-format json-render-diagnostics |
@@ -157,7 +180,7 @@ done
 
 # The commit and state of the checkout, without the Cargo.lock patch.
 cp "$lock" Cargo.lock
-SUITES="$SUITES" OUT="$OUT" REPO_DIR="$REPO_DIR" python3 - <<'EOF'
+SUITES="$SUITES" FEATURES="$FEATURES" OUT="$OUT" REPO_DIR="$REPO_DIR" python3 - <<'EOF'
 import json, os, re, subprocess
 
 def run(*cmd):
@@ -178,7 +201,7 @@ env = {
     # There is no git to ask in the browser.
     "CALIPTRA_IMAGE_NO_GIT_REVISION": "1",
 }
-for name in ["CALIPTRA_HW_REV", "CPTRA_CI_ROM_VERSION", "CPTRA_ROM_TYPE"]:
+for name in ["CALIPTRA_HW_REV", "CPTRA_CI_ROM_VERSION", "CPTRA_ROM_TYPE", "FIPS_TEST_ROM_EXP_VERSION"]:
     if name in os.environ:
         env[name] = os.environ[name]
 
@@ -192,6 +215,7 @@ with open(f"{out}/bundle.json", "w") as f:
         # google-github-actions/auth leaves its credentials file in the checkout.
         "source": {"repo": repo, "rev": run("git", "rev-parse", "HEAD"),
                    "dirty": bool(run("git", "status", "--porcelain", "--", ".", ":(exclude)gha-creds-*.json"))},
+        "features": os.environ["FEATURES"].split(),
         "env": env,
         "firmware": sorted(os.listdir(f"{out}/fw")),
         "suites": suites,

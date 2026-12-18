@@ -171,7 +171,7 @@ def test_summary_links_and_deployment(tmp):
     result = run(f"{TOOLS}/site-summary.py", f"{tmp}/s", "https://b.example/x/")
     assert result.returncode == 0, result.stderr
     assert "(https://b.example/x/index.html): 2 tests in 1 suites" in result.stdout, result.stdout
-    assert "(https://b.example/x/index.html?build=pr-1)" in result.stdout, result.stdout
+    assert "(pr-1)](https://b.example/x/index.html?build=pr-1)" in result.stdout, result.stdout
 
     write(f"{tmp}/junit.xml", JUNIT)
     links = f"{TOOLS}/test-links.py"
